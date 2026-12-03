@@ -58,4 +58,4 @@ See also [ROADMAP.md](ROADMAP.md) for the review findings and the planned API ch
 - [ ] Generated API docs (Doxygen), or a docs page on croner.56k.guru.
 - [x] `CHANGELOG.md`.
 - [ ] A statement of which croner.js version and OCPS version this library
-      tracks (currently croner.js 11.0.0, OCPS 1.4 with the documented DST deviation).
+      tracks (currently croner.js 11.0.1, OCPS 1.4 with the documented DST deviation).

@@ -38,15 +38,17 @@ type Test = {
 const data = JSON.parse(readFileSync(path.join(ocpsDir, "data", "conformance-tests.json"), "utf8"));
 const tests: Test[] = Object.values(data.versions).flatMap((v) => (v as { tests: Test[] }).tests);
 
-// Build the checks, run them in one go
+// Build the checks, run them in one go. Fields are separated by tabs, so tabs and backslashes in
+// a pattern are escaped as \t and \\.
+const esc = (p: string) => p.replaceAll("\\", "\\\\").replaceAll("\t", "\\t");
 type Check = { test: Test; line: string; want: string };
 const checks: Check[] = [];
 for (const test of tests) {
   const e = test.expectations;
-  if (e.parse) checks.push({ test, line: `parse\t${test.pattern}`, want: e.parse.result });
-  for (const d of e.mustMatch ?? []) checks.push({ test, line: `match\t${test.pattern}\t${d}`, want: "match" });
+  if (e.parse) checks.push({ test, line: `parse\t${esc(test.pattern)}`, want: e.parse.result });
+  for (const d of e.mustMatch ?? []) checks.push({ test, line: `match\t${esc(test.pattern)}\t${d}`, want: "match" });
   for (const d of e.mustNotMatch ?? []) {
-    checks.push({ test, line: `match\t${test.pattern}\t${d}`, want: "nomatch" });
+    checks.push({ test, line: `match\t${esc(test.pattern)}\t${d}`, want: "nomatch" });
   }
 }
 const res = spawnSync(driver, [], { input: checks.map((c) => c.line).join("\n") + "\n" });

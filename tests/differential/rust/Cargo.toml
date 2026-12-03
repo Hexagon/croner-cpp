@@ -6,6 +6,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-croner = { git = "https://github.com/Hexagon/croner-rust", rev = "b31075eff1844c3812dee50b8c2840b409c57f16" }
+croner = "5.0.1"
 chrono = "0.4"
 chrono-tz = "0.10"

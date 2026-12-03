@@ -43,7 +43,7 @@ int main() {
   std::string line;
   while (std::getline(std::cin, line)) {
     const auto f = split_tabs(line);
-    if (f.size() < 15) {
+    if (f.size() < 16) {
       std::cout << "BADLINE\n";
       continue;
     }
@@ -65,6 +65,11 @@ int main() {
       if (!f[8].empty()) o.stop_at = croner::DateRef(f[8]);
       o.day_offset = std::stoi(f[9]);
       o.mode = parse_mode(f[10]);
+      if (f[15] == "no-wildcard") {
+        o.fixed_time_rule = croner::FixedTimeRule::NoWildcard;
+      } else if (f[15] != "single-value") {
+        throw bad_options();
+      }
       const croner::Cron cron(f[0], o);
       std::size_t n = std::stoul(f[13]);
       // croner.js caps nextRuns() (not previousRuns()) at maxRuns

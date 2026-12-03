@@ -118,6 +118,44 @@ TEST("names, ranges and Sunday as 7") {
                     "2025-01-04T00:00:00.000Z"}));
 }
 
+TEST("previous run from a time with milliseconds") {
+  Cron job("* * * * * *", tz("Etc/UTC"));
+  CHECK_EQ(iso(job.previous_run("2044-04-10T13:34:01.556Z")),
+           std::string("2044-04-10T13:34:01.000Z"));
+}
+
+TEST("interval is kept in real time across a DST gap") {
+  // 2034-10-01 02:00-02:30 does not exist in Australia/Lord_Howe (15:30Z)
+  CronOptions o = tz("Australia/Lord_Howe");
+  o.interval = std::chrono::seconds(2429);
+  // The reference counts as a previous run. 15:30Z would be only 19 minutes after 15:11Z.
+  CHECK_EQ(iso(Cron("0 * * * * *", o).next_runs(3, "2034-09-30T14:30:00Z")),
+           (Strings{"2034-09-30T15:11:00.000Z", "2034-09-30T15:52:00.000Z",
+                    "2034-09-30T16:33:00.000Z"}));
+}
+
+TEST("SUN-SUN is Sunday only") {
+  Cron job("0 0 * * SUN-SUN", tz("Etc/UTC"));
+  CHECK_EQ(iso(job.next_runs(2, "2024-01-01T00:00:00Z")),
+           (Strings{"2024-01-07T00:00:00.000Z", "2024-01-14T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * sun-sun#2", tz("Etc/UTC")).next_run("2024-01-01T00:00:00Z")),
+           std::string("2024-01-14T00:00:00.000Z"));
+}
+
+TEST("names and L must stand alone") {
+  CHECK_THROWS(Cron("0 0 * jan1 *"));
+  CHECK_THROWS(Cron("0 0 * * 1mon"));
+  CHECK_THROWS(Cron("0 0 * * */mon"));
+  CHECK_THROWS(Cron("0 0 * * monday"));
+  CHECK_THROWS(Cron("0 0 * * L"));
+  CHECK_THROWS(Cron("0 0 1L * *"));
+  CHECK_THROWS(Cron("0 0 L,LW * *"));
+  CHECK_EQ(iso(Cron("0 0 L,1 * *", tz("Etc/UTC")).next_runs(2, "2024-01-15T00:00:00Z")),
+           (Strings{"2024-01-31T00:00:00.000Z", "2024-02-01T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * friL", tz("Etc/UTC")).next_run("2024-01-01T00:00:00Z")),
+           std::string("2024-01-26T00:00:00.000Z"));
+}
+
 TEST("question mark is a wildcard") {
   Cron job("0 0 12 ? * MON", tz("Etc/UTC"));
   CHECK_EQ(iso(job.next_run("2024-01-01T12:00:00Z")), std::string("2024-01-08T12:00:00.000Z"));
@@ -139,7 +177,7 @@ TEST("alternative weekdays (Quartz)") {
 }
 
 TEST("days that don't exist in a month don't skip the start of the next month") {
-  // croner.js 11.0.0 tries February 31, rolls over to March 3, and skips March 1
+  // Must not try February 31, roll over to March 3 and skip March 1
   CHECK_EQ(iso(Cron("0 0 1,31 * *", tz("Etc/UTC")).next_runs(3, "2025-02-02T00:00:00Z")),
            (Strings{"2025-03-01T00:00:00.000Z", "2025-03-31T00:00:00.000Z",
                     "2025-04-01T00:00:00.000Z"}));
@@ -349,6 +387,26 @@ TEST("single run in the past has no next run") {
 TEST("single run from a time point") {
   const auto at = croner::Clock::now() + std::chrono::hours(1);
   CHECK(Cron::once(at).next_run().has_value());
+}
+
+TEST("fixed_time_rule") {
+  // 2024-10-27 02:00-03:00 occurs twice in Europe/Stockholm
+  CronOptions o = tz("Europe/Stockholm");
+  const auto from = "2024-10-26T20:00:00Z";
+  CHECK_EQ(iso(Cron("0 1,2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T23:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-27T01:00:00.000Z"}));
+  o.fixed_time_rule = croner::FixedTimeRule::NoWildcard;
+  CHECK_EQ(iso(Cron("0 1,2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T23:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-28T00:00:00.000Z"}));
+  // Steps are interval jobs with either rule
+  CHECK_EQ(iso(Cron("0 0-3/2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T22:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-27T01:00:00.000Z"}));
+  // Times in a gap that meet at its end run once
+  CHECK_EQ(iso(Cron("0 0,30 2 * * *", o).next_runs(2, "2024-03-30T20:00:00Z")),
+           (Strings{"2024-03-31T01:00:00.000Z", "2024-04-01T00:00:00.000Z"}));
 }
 
 // --- DST, shared with croner-rust -------------------------------------------------------------

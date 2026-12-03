@@ -187,6 +187,7 @@ All options are optional.
 | `dom_and_dow`          | `bool`                     | `false`    | Require both day of month and day of week to match              |
 | `alternative_weekdays` | `bool`                     | `false`    | Quartz weekday numbering, 1 = Sunday ... 7 = Saturday           |
 | `sloppy_ranges`        | `bool`                     | `false`    | Accept non-standard steps like `/10` and `5/5`                  |
+| `fixed_time_rule`      | `croner::FixedTimeRule`    | `SingleValue` | Which jobs are fixed-time jobs, see [DST](#dst)              |
 | `day_offset`           | `int`                      | `0`        | Shift every run by a number of days                             |
 | `start_at`             | `std::optional<DateRef>`   |            | First allowed run, inclusive                                    |
 | `stop_at`              | `std::optional<DateRef>`   |            | Runs must be before this, exclusive                             |
@@ -245,6 +246,10 @@ as in the zoneinfo database.
   pass, and run when a DST gap ends if their time is in the gap.
 - Interval jobs (wildcard, step, range or list in second, minute or hour) run on both passes of a
   repeated hour, and skip times in a DST gap.
+- With `fixed_time_rule = croner::FixedTimeRule::NoWildcard`, lists and ranges without a
+  wildcard or step also make fixed-time jobs, closer to Vixie cron: `0 1,13 * * *` runs once in
+  a repeated hour. Times in a gap that meet at its end run once.
+- With an `interval`, runs are at least that far apart in real time, also across a DST gap.
 
 This follows Vixie cron, and deliberately deviates from OCPS 1.4 §4.3.1. All Croner
 implementations behave this way.
@@ -270,13 +275,8 @@ Checked in CI:
 
 Known differences from the other implementations, all deliberate:
 
-- Days that don't exist in a month never skip the first days of the next month (croner.js 11.0.0
-  rolls e.g. February 31 over to March 3, so `0 0 1,31 * *` searched from February 2 skips
-  March 1).
-- `@weekly` works with `alternative_weekdays`, years 1-99 work in the year field, and searches
-  without a year field continue past the year 3000.
-- The nth weekday must be a single `#` followed by a number: `FRI#` and `FRI#2#3` are rejected
-  (croner.js reads them as `FRI` and `FRI#2`).
+- Years 1-99 work in the year field, and searches without a year field continue past the year
+  3000.
 - croner-rust rejects some patterns that are accepted here, like `*,5`, and has two open issues
   that are fixed here: `*/2` in the year field matches odd years, and searches can stop early
   around the day Samoa skipped in 2011.
