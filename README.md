@@ -69,7 +69,7 @@ find_package(croner 0.2 REQUIRED)
 target_link_libraries(my_app PRIVATE croner::croner)
 ```
 
-**Conan** (local recipe, `conan create .`), then `requires = "croner/0.2.0"`.
+**Conan** (local recipe, `conan create .`), then `requires = "croner/0.3.0"`.
 
 **Copy the headers** to your include path, and link threads (`-pthread`).
 

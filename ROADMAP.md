@@ -15,7 +15,7 @@ in [CHANGELOG.md](CHANGELOG.md).
 
 ## Status
 
-0.1 and 0.2 are released: the parser, search, time zone support and the split into `Cron` (an
+0.1 to 0.3 are released: the parser, search, time zone support and the split into `Cron` (an
 immutable schedule) and `Job` (runs a function) are done. See the 0.2 review in the git history
 of this file for the reasoning behind the API.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 In step with croner.js 11.0.1 and croner-rust 5.0.1. Some patterns that used to parse are now
 rejected.

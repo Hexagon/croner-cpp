@@ -5,7 +5,7 @@
 1. Done: the port has its own repository, `hexagon/croner-cpp`, like `hexagon/croner-rust`. It was
    split out of `cpp/` in hexagon/croner with its history. The differential test compares with
    the `croner` version pinned in `tests/differential/package.json`.
-2. Tag `v0.2.0` and publish a GitHub release. Users can then consume it right away with CMake
+2. Tag `v0.3.0` and publish a GitHub release. Users can then consume it right away with CMake
    `FetchContent`, CPM.cmake, or by copying the headers.
 3. Submit a **vcpkg** port and a **Conan Center** recipe, both under the package name `croner`
    (not `croner-cpp`), which is free in both (checked 2026-11-07). The CMake package and target
