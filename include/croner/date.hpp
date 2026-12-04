@@ -72,11 +72,12 @@ class CronDate {
   }
 
   /// Step to the previous time matching the pattern. Returns false if there is none.
-  bool decrement(const CronPattern& pattern, const SearchOptions& options) {
+  bool decrement(const CronPattern& pattern, const SearchOptions& options,
+                 bool has_previous_run = true) {
     instant_.reset();
     // With milliseconds, the whole second is already before this time
     if (ms == 0 || options.interval > 0) {
-      second -= options.interval > 1 ? static_cast<int>(options.interval) : 1;
+      second -= (options.interval > 1 && has_previous_run) ? static_cast<int>(options.interval) : 1;
     }
     ms = 0;
     apply();

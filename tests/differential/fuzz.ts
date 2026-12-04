@@ -186,6 +186,16 @@ const earlyYears = (runs: string) =>
 // historic local mean times, while many systems link zones like Europe/Stockholm to another zone)
 const before1900 = (runs: string) =>
   runs !== "-" && runs !== "ERR" && runs.split(",").every((r) => /^(0\d\d\d|1[0-8]\d\d)-/.test(r));
+// Known divergence (croner.js bug): croner.js reads a reference without Z or an offset through
+// the host's time zone, so a wall clock time that the host skips (a DST gap in the host's zone,
+// not the job's) moves. E.g. with TZ=Europe/Stockholm, "2000-03-26T02:29:10" in
+// America/Santiago.
+const inHostGap = (ref: string) => {
+  const m = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(ref);
+  if (!m || /(Z|[+-]\d\d:?\d\d)$/.test(ref)) return false;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return d.getHours() !== +m[4] || d.getMinutes() !== +m[5];
+};
 let failures = 0, errors = 0, empty = 0, known = 0;
 for (let i = 0; i < list.length; i++) {
   const js = runJs(list[i]);
@@ -193,7 +203,8 @@ for (let i = 0; i < list.length; i++) {
   if (js === "-") empty++;
   if (
     js !== cpp[i] &&
-    ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])))
+    ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])) ||
+      inHostGap(list[i][11]))
   ) {
     known++;
   } else if (js !== cpp[i]) {

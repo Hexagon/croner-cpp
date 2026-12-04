@@ -26,7 +26,8 @@ rejected.
 
 - `SUN-SUN` matched every day, it is now Sunday only.
 - `previous_run()` from a time with milliseconds skipped that time's own second.
-- With an `interval`, two runs across a DST gap could be less than the interval apart.
+- With an `interval`, two runs across a DST gap could be less than the interval apart, both
+  for next and previous runs.
 
 ## 0.2.0
 
