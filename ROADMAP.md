@@ -47,18 +47,22 @@ Not ported, on purpose:
   implementations agree, then follow croner.js.
 - `no_std`, `jiff`, `describe()`: Rust specific, or out of scope for a scheduling library.
 
-## 0.4: scheduling
+## 0.3: scheduling the C++ way — done
 
-The evaluation API is stable; the job runner is the part that still needs work.
+C++ cron libraries usually only evaluate schedules (croncpp, ccronexpr), or let the caller drive
+them (libcron's `tick()`). Few start threads of their own, and none should impose global state.
+So `Cron` stays the core, the thread-free path is first class, and `Job` is a convenience.
 
-- [ ] Pluggable execution: `JobOptions::executor`, a `std::function<void(std::function<void()>)>`,
-      so runs can go to a thread pool, an `asio` strand or an event loop. Thread-per-run stays
-      the default.
-- [ ] Reap worker threads when they finish, not when the next run starts.
-- [ ] One timer thread shared by all jobs instead of one per job (a `Scheduler` that owns it,
-      with a default instance), if it can be done without global state leaking into the API.
-- [ ] Clock injection for tests (`now` as a parameter or a clock type), so `Job` can be tested
-      without sleeping.
+- [x] `croner::Ticker`: a value type that the caller drives with `tick(now)`. Works with any
+      loop, timer or event loop, and takes the time as a parameter, so it doubles as the clock
+      injection for tests.
+- [x] `JobOptions::executor` to run jobs on a thread pool, an asio strand or an event loop.
+      Thread-per-run stays the default.
+- [x] Worker threads no longer pile up until the next run: they are detached, and `join()`
+      waits for the runs, including runs queued in an executor.
+- [x] `croner/cron.hpp` can be used alone, without the threading code.
+- Dropped: one timer thread shared by all jobs. It would be a global scheduler, which is
+  what `Ticker` and `executor` let users build on their own terms.
 
 ## 1.0: stable API
 

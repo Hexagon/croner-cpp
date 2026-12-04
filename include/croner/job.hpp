@@ -5,7 +5,7 @@
 #ifndef CRONER_JOB_HPP
 #define CRONER_JOB_HPP
 
-#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -42,16 +42,24 @@ struct JobOptions {
   std::function<void(std::exception_ptr, Job&)> on_error;
   /// Let a single-run schedule dated in the past run immediately
   bool allow_past = false;
+  /// Where runs execute. Called with each run as a task, on the job's timer thread; it must
+  /// run the task (on any thread, now or later) or destroy it. A destroyed task counts as a
+  /// finished run. Use it to run jobs on a thread pool, an asio strand or an event loop.
+  /// Default: a new thread per run. An exception thrown by the executor goes to on_error
+  /// (without it, std::terminate is called).
+  std::function<void(std::function<void()>)> executor;
 };
 
 /// Runs a function on a schedule.
 ///
-/// Each run starts a new thread, so a slow job function does not delay the schedule; runs may
-/// overlap unless `protect` is set. The job function is called as `f()` or `f(Job&)`; the
-/// Job& refers to this job, and can be used to stop or pause it.
+/// A job has one timer thread. Each run starts a new thread, or goes to `executor`, so a slow
+/// job function does not delay the schedule; runs may overlap unless `protect` is set. For
+/// scheduling without threads, see croner::Ticker. The job function is called as `f()` or
+/// `f(Job&)`; the Job& refers to this job, and can be used to stop or pause it.
 ///
 /// A Job is a move-only handle. Destroying it (or assigning to it) stops the job and waits for
-/// running job functions to finish, except one that destroys the job from inside itself.
+/// running job functions to finish, except one that destroys the job from inside itself. With
+/// an executor, it also waits for runs the executor has not started yet.
 ///
 ///     croner::Job job(croner::Cron("*/5 * * * * *"), [] { std::puts("tick"); });
 class Job {
@@ -118,7 +126,7 @@ class Job {
       std::lock_guard<std::mutex> lock(s_->mtx);
       begin_run(*s_, now);
     }
-    run_job(s_, now);
+    run_job(Run(s_, now));
   }
 
   /// Scheduled, not paused or stopped, and has a next run
@@ -173,11 +181,6 @@ class Job {
  private:
   using Millis = detail::Millis;
 
-  struct Worker {
-    std::thread thread;
-    std::shared_ptr<std::atomic<bool>> done;
-  };
-
   // Shared by the handle and the threads, so the handle can move and a job function can
   // outlive it
   struct State {
@@ -197,10 +200,44 @@ class Job {
     std::optional<Millis> current_run;
     std::optional<std::int64_t> runs_left;
     std::thread scheduler;
-
-    std::mutex workers_mtx;  // taken after mtx, never before
-    std::vector<Worker> workers;
+    std::size_t running = 0;  // runs started and not finished, including queued ones
+    std::condition_variable idle;
   };
+
+  /// A run that has been started. Destroying it finishes the run, whether the job function was
+  /// called or the executor dropped it.
+  class Run {
+   public:
+    Run(std::shared_ptr<State> s, Millis initiation) : s_(std::move(s)), initiation_(initiation) {}
+    Run(Run&& other) noexcept
+        : s_(std::move(other.s_)), initiation_(other.initiation_), called_(other.called_) {}
+    Run& operator=(Run&&) = delete;
+    Run(const Run&) = delete;
+    Run& operator=(const Run&) = delete;
+    ~Run() {
+      if (!s_) return;
+      {
+        std::lock_guard<std::mutex> lock(s_->mtx);
+        if (called_) s_->previous_run = initiation_;
+        s_->blocking = false;
+        --s_->running;
+      }
+      s_->idle.notify_all();
+    }
+    const std::shared_ptr<State>& state() const noexcept { return s_; }
+    void set_called() noexcept { called_ = true; }
+
+   private:
+    std::shared_ptr<State> s_;
+    Millis initiation_;
+    bool called_ = false;
+  };
+
+  /// The jobs whose functions the current thread is running, innermost last
+  static std::vector<const State*>& active_jobs() {
+    static thread_local std::vector<const State*> active;
+    return active;
+  }
 
   /// Longest sleep between checks, so that clock changes are noticed
   static constexpr Millis MAX_DELAY_MS = 30000;
@@ -272,7 +309,10 @@ class Job {
       if (should_run && !is_blocked) {
         if (s->runs_left) --*s->runs_left;
         begin_run(*s, now);
-        spawn_worker(s, now);
+        lock.unlock();
+        dispatch(s, now);
+        lock.lock();
+        if (s->kill) break;
       } else if (should_run && is_blocked && s->options.on_protect) {
         const auto handler = s->options.on_protect;
         lock.unlock();
@@ -295,37 +335,45 @@ class Job {
   static void begin_run(State& s, Millis now) {
     s.blocking = true;
     s.current_run = now;
+    ++s.running;
   }
 
-  static void spawn_worker(const std::shared_ptr<State>& s, Millis now) {
-    std::lock_guard<std::mutex> lock(s->workers_mtx);
-    // Reap finished workers
-    for (auto it = s->workers.begin(); it != s->workers.end();) {
-      if (it->done->load()) {
-        it->thread.join();
-        it = s->workers.erase(it);
+  /// Hand a started run to the executor, or to a new thread
+  static void dispatch(const std::shared_ptr<State>& s, Millis now) {
+    // std::function needs a copyable task, so the run is shared by the copies
+    auto run = std::make_shared<Run>(s, now);
+    try {
+      if (s->options.executor) {
+        s->options.executor([run]() mutable {
+          if (run) run_job(std::move(*run));
+          run.reset();
+        });
       } else {
-        ++it;
+        // Detached: join() waits for the run, not for the thread
+        std::thread([run]() mutable {
+          run_job(std::move(*run));
+          run.reset();
+        }).detach();
+      }
+    } catch (...) {
+      run.reset();
+      if (!s->options.on_error) throw;
+      try {
+        Job self(s, false);
+        s->options.on_error(std::current_exception(), self);
+      } catch (...) {
       }
     }
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    s->workers.push_back(Worker{std::thread([s, now, done] {
-                                  run_job(s, now);
-                                  done->store(true);
-                                }),
-                                done});
   }
 
-  static void run_job(const std::shared_ptr<State>& s, Millis initiation) {
-    struct Finish {
-      State& s;
-      Millis initiation;
-      ~Finish() {
-        std::lock_guard<std::mutex> lock(s.mtx);
-        s.previous_run = initiation;
-        s.blocking = false;
-      }
-    } finish{*s, initiation};
+  static void run_job(Run run) {
+    const std::shared_ptr<State>& s = run.state();
+    if (!s) return;
+    run.set_called();
+    active_jobs().push_back(s.get());
+    struct Pop {
+      ~Pop() { active_jobs().pop_back(); }
+    } pop;
 
     // Each run gets its own copy of the function, so runs that overlap don't share its state
     Function fn = s->fn;
@@ -351,21 +399,18 @@ class Job {
       std::lock_guard<std::mutex> lock(s.mtx);
       scheduler = std::move(s.scheduler);
     }
-    const auto join_or_detach = [](std::thread& t) {
-      if (!t.joinable()) return;
-      if (t.get_id() == std::this_thread::get_id()) {
-        t.detach();  // called from this thread's own function
+    if (scheduler.joinable()) {
+      if (scheduler.get_id() == std::this_thread::get_id()) {
+        scheduler.detach();  // called from a handler on the timer thread
       } else {
-        t.join();
+        scheduler.join();
       }
-    };
-    join_or_detach(scheduler);
-    std::vector<Worker> workers;
-    {
-      std::lock_guard<std::mutex> lock(s.workers_mtx);
-      workers.swap(s.workers);
     }
-    for (auto& w : workers) join_or_detach(w.thread);
+    // Wait for the runs, except those this thread is in
+    const auto& active = active_jobs();
+    const auto own = static_cast<std::size_t>(std::count(active.begin(), active.end(), &s));
+    std::unique_lock<std::mutex> lock(s.mtx);
+    s.idle.wait(lock, [&] { return s.running <= own; });
   }
 };
 

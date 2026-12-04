@@ -15,8 +15,10 @@ dependencies beyond the standard library.
   when the clock skips their time; interval jobs follow the real clock (see [DST](#dst)).
 - **Evaluation:** `croner::Cron` is an immutable, copyable value with thread-safe queries for
   next and previous runs, matching, and iteration with range-for.
-- **Scheduling:** `croner::Job` runs a function on a schedule on background threads, with
-  pause and resume, `max_runs`, overrun protection and error handlers.
+- **Scheduling, your way:** `croner::Ticker` tells your own loop or event loop when a schedule
+  is due, without threads. `croner::Job` runs a function on a schedule, on a new thread per run
+  or on your executor (thread pool, asio, event loop), with pause and resume, `max_runs`,
+  overrun protection and error handlers.
 - **Tested** with unit tests, the OCPS conformance test vectors, a zoneinfo reader checked against
   the C library for every zone, sanitizers, and differential testing against the other Croner
   implementations.
@@ -142,9 +144,34 @@ const auto soon = croner::Cron::once(std::chrono::system_clock::now() + std::chr
 
 ## Running jobs
 
-`croner::Job` runs a function on a schedule. Each run starts a new thread, so a slow function
-doesn't delay the schedule; runs may overlap unless `protect` is set. The function is called as
-`f()` or `f(croner::Job&)`.
+There are two ways, and `croner::Cron` works without either of them (include
+`croner/cron.hpp` alone to leave out the threading code).
+
+### In your own loop: `croner::Ticker`
+
+`croner::Ticker` keeps track of runs without threads or callbacks. Call `tick()` from your loop,
+timer or event loop; it returns `true` once for each run that is due, and `next_run()` says when
+to call it next. The current time is a parameter, which makes it easy to test.
+
+```cpp
+croner::TickerOptions opts;
+opts.max_runs = 10;
+croner::Ticker ticker(croner::Cron("*/5 * * * * *"), opts);
+
+while (auto next = ticker.next_run()) {
+  std::this_thread::sleep_until(*next);  // or arm your event loop's timer
+  if (ticker.tick()) do_work();
+}
+```
+
+A `Ticker` is a copyable value with `pause()`, `resume()`, `stop()`, `runs_left()` and
+`previous_run()`. Like the standard containers it is not synchronized.
+
+### On background threads: `croner::Job`
+
+`croner::Job` runs a function on a schedule. It has one timer thread, and each run starts a new
+thread, so a slow function doesn't delay the schedule; runs may overlap unless `protect` is set.
+The function is called as `f()` or `f(croner::Job&)`.
 
 ```cpp
 croner::JobOptions opts;
@@ -173,6 +200,16 @@ stop, or even destroy, its own job.
 Without `on_error`, an exception thrown by a job function on a worker thread calls
 `std::terminate`, like an unhandled exception in any `std::thread`. Use an empty handler to
 ignore exceptions. `trigger()` lets exceptions propagate to the caller.
+
+To run jobs on your own threads, set `executor`. It gets each run as a task, and must run it,
+on any thread, or destroy it:
+
+```cpp
+opts.executor = [&pool](std::function<void()> task) { pool.post(std::move(task)); };
+```
+
+With an executor, destroying a job or calling `join()` also waits for runs the executor has not
+started yet.
 
 ## Options
 
@@ -203,6 +240,9 @@ All options are optional.
 | `on_protect`  | `std::function<void(Job&)>`                  |           | Called when a run is skipped by `protect` (implies it)     |
 | `on_error`    | `std::function<void(std::exception_ptr, Job&)>` |        | Called with exceptions thrown by the job function          |
 | `allow_past`  | `bool`                                       | `false`   | Let a single-run schedule dated in the past run at once    |
+| `executor`    | `std::function<void(std::function<void()>)>` | new thread | Where runs execute, see [Running jobs](#running-jobs)     |
+
+`croner::TickerOptions`, for `croner::Ticker`: `max_runs`, `paused` and `allow_past`, as above.
 
 ## Errors
 

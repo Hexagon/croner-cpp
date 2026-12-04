@@ -179,6 +179,7 @@ class Cron {
  private:
   friend class RunRange;
   friend class Job;
+  friend class Ticker;
   using Millis = detail::Millis;
   using CronDate = detail::CronDate;
 
