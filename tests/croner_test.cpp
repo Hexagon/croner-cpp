@@ -140,6 +140,15 @@ TEST("interval is kept in real time across a DST gap") {
                     "2034-09-30T16:33:00.000Z"}));
 }
 
+TEST("previous runs keep the interval across a DST gap") {
+  // 2052-10-06 02:00-02:30 does not exist in Australia/Lord_Howe (15:30Z)
+  CronOptions o = tz("Australia/Lord_Howe");
+  o.interval = std::chrono::seconds(6069);
+  CHECK_EQ(iso(Cron("0 * * * * *", o).previous_runs(3, "2052-10-05T18:00:00Z")),
+           (Strings{"2052-10-05T16:18:00.000Z", "2052-10-05T14:36:00.000Z",
+                    "2052-10-05T12:54:00.000Z"}));
+}
+
 TEST("SUN-SUN is Sunday only") {
   Cron job("0 0 * * SUN-SUN", tz("Etc/UTC"));
   CHECK_EQ(iso(job.next_runs(2, "2024-01-01T00:00:00Z")),
