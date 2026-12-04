@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0
+
+In step with croner.js 11.0.1 and croner-rust 5.0.1. Some patterns that used to parse are now
+rejected.
+
+### Added
+
+- `croner::Ticker` (`croner/ticker.hpp`): tells your own loop or event loop when a schedule is
+  due, without threads. The current time is a parameter, so it is easy to test.
+- `JobOptions::executor`, to run jobs on a thread pool, an asio strand or an event loop instead
+  of a new thread per run.
+- `CronOptions::fixed_time_rule` and `croner::FixedTimeRule`. `NoWildcard` also counts lists and
+  ranges without a wildcard or step as fixed-time jobs in DST handling, closer to Vixie cron.
+
+### Changed
+
+- `Job` no longer keeps finished worker threads until the next run: each run's thread is
+  detached, and `join()` and the destructor wait for the runs themselves.
+- Month and weekday names must stand alone: `jan1`, `1mon` and `*/mon` are rejected.
+- `L` in day of month must stand alone (`1L` is rejected), and `LW` can not be in a list.
+- Values must be plain numbers: `0*`, `15*15` and `5-*` are rejected.
+
+### Fixed
+
+- `SUN-SUN` matched every day, it is now Sunday only.
+- `previous_run()` from a time with milliseconds skipped that time's own second.
+- With an `interval`, two runs across a DST gap could be less than the interval apart.
+
 ## 0.2.0
 
 A new API that separates evaluating a schedule from running a job. This release breaks

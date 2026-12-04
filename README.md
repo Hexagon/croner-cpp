@@ -15,8 +15,10 @@ dependencies beyond the standard library.
   when the clock skips their time; interval jobs follow the real clock (see [DST](#dst)).
 - **Evaluation:** `croner::Cron` is an immutable, copyable value with thread-safe queries for
   next and previous runs, matching, and iteration with range-for.
-- **Scheduling:** `croner::Job` runs a function on a schedule on background threads, with
-  pause and resume, `max_runs`, overrun protection and error handlers.
+- **Scheduling, your way:** `croner::Ticker` tells your own loop or event loop when a schedule
+  is due, without threads. `croner::Job` runs a function on a schedule, on a new thread per run
+  or on your executor (thread pool, asio, event loop), with pause and resume, `max_runs`,
+  overrun protection and error handlers.
 - **Tested** with unit tests, the OCPS conformance test vectors, a zoneinfo reader checked against
   the C library for every zone, sanitizers, and differential testing against the other Croner
   implementations.
@@ -67,7 +69,7 @@ find_package(croner 0.2 REQUIRED)
 target_link_libraries(my_app PRIVATE croner::croner)
 ```
 
-**Conan** (local recipe, `conan create .`), then `requires = "croner/0.2.0"`.
+**Conan** (local recipe, `conan create .`), then `requires = "croner/0.3.0"`.
 
 **Copy the headers** to your include path, and link threads (`-pthread`).
 
@@ -142,9 +144,34 @@ const auto soon = croner::Cron::once(std::chrono::system_clock::now() + std::chr
 
 ## Running jobs
 
-`croner::Job` runs a function on a schedule. Each run starts a new thread, so a slow function
-doesn't delay the schedule; runs may overlap unless `protect` is set. The function is called as
-`f()` or `f(croner::Job&)`.
+There are two ways, and `croner::Cron` works without either of them (include
+`croner/cron.hpp` alone to leave out the threading code).
+
+### In your own loop: `croner::Ticker`
+
+`croner::Ticker` keeps track of runs without threads or callbacks. Call `tick()` from your loop,
+timer or event loop; it returns `true` once for each run that is due, and `next_run()` says when
+to call it next. The current time is a parameter, which makes it easy to test.
+
+```cpp
+croner::TickerOptions opts;
+opts.max_runs = 10;
+croner::Ticker ticker(croner::Cron("*/5 * * * * *"), opts);
+
+while (auto next = ticker.next_run()) {
+  std::this_thread::sleep_until(*next);  // or arm your event loop's timer
+  if (ticker.tick()) do_work();
+}
+```
+
+A `Ticker` is a copyable value with `pause()`, `resume()`, `stop()`, `runs_left()` and
+`previous_run()`. Like the standard containers it is not synchronized.
+
+### On background threads: `croner::Job`
+
+`croner::Job` runs a function on a schedule. It has one timer thread, and each run starts a new
+thread, so a slow function doesn't delay the schedule; runs may overlap unless `protect` is set.
+The function is called as `f()` or `f(croner::Job&)`.
 
 ```cpp
 croner::JobOptions opts;
@@ -174,6 +201,16 @@ Without `on_error`, an exception thrown by a job function on a worker thread cal
 `std::terminate`, like an unhandled exception in any `std::thread`. Use an empty handler to
 ignore exceptions. `trigger()` lets exceptions propagate to the caller.
 
+To run jobs on your own threads, set `executor`. It gets each run as a task, and must run it,
+on any thread, or destroy it:
+
+```cpp
+opts.executor = [&pool](std::function<void()> task) { pool.post(std::move(task)); };
+```
+
+With an executor, destroying a job or calling `join()` also waits for runs the executor has not
+started yet.
+
 ## Options
 
 All options are optional.
@@ -187,6 +224,7 @@ All options are optional.
 | `dom_and_dow`          | `bool`                     | `false`    | Require both day of month and day of week to match              |
 | `alternative_weekdays` | `bool`                     | `false`    | Quartz weekday numbering, 1 = Sunday ... 7 = Saturday           |
 | `sloppy_ranges`        | `bool`                     | `false`    | Accept non-standard steps like `/10` and `5/5`                  |
+| `fixed_time_rule`      | `croner::FixedTimeRule`    | `SingleValue` | Which jobs are fixed-time jobs, see [DST](#dst)              |
 | `day_offset`           | `int`                      | `0`        | Shift every run by a number of days                             |
 | `start_at`             | `std::optional<DateRef>`   |            | First allowed run, inclusive                                    |
 | `stop_at`              | `std::optional<DateRef>`   |            | Runs must be before this, exclusive                             |
@@ -202,6 +240,9 @@ All options are optional.
 | `on_protect`  | `std::function<void(Job&)>`                  |           | Called when a run is skipped by `protect` (implies it)     |
 | `on_error`    | `std::function<void(std::exception_ptr, Job&)>` |        | Called with exceptions thrown by the job function          |
 | `allow_past`  | `bool`                                       | `false`   | Let a single-run schedule dated in the past run at once    |
+| `executor`    | `std::function<void(std::function<void()>)>` | new thread | Where runs execute, see [Running jobs](#running-jobs)     |
+
+`croner::TickerOptions`, for `croner::Ticker`: `max_runs`, `paused` and `allow_past`, as above.
 
 ## Errors
 
@@ -245,6 +286,10 @@ as in the zoneinfo database.
   pass, and run when a DST gap ends if their time is in the gap.
 - Interval jobs (wildcard, step, range or list in second, minute or hour) run on both passes of a
   repeated hour, and skip times in a DST gap.
+- With `fixed_time_rule = croner::FixedTimeRule::NoWildcard`, lists and ranges without a
+  wildcard or step also make fixed-time jobs, closer to Vixie cron: `0 1,13 * * *` runs once in
+  a repeated hour. Times in a gap that meet at its end run once.
+- With an `interval`, runs are at least that far apart in real time, also across a DST gap.
 
 This follows Vixie cron, and deliberately deviates from OCPS 1.4 §4.3.1. All Croner
 implementations behave this way.
@@ -270,13 +315,8 @@ Checked in CI:
 
 Known differences from the other implementations, all deliberate:
 
-- Days that don't exist in a month never skip the first days of the next month (croner.js 11.0.0
-  rolls e.g. February 31 over to March 3, so `0 0 1,31 * *` searched from February 2 skips
-  March 1).
-- `@weekly` works with `alternative_weekdays`, years 1-99 work in the year field, and searches
-  without a year field continue past the year 3000.
-- The nth weekday must be a single `#` followed by a number: `FRI#` and `FRI#2#3` are rejected
-  (croner.js reads them as `FRI` and `FRI#2`).
+- Years 1-99 work in the year field, and searches without a year field continue past the year
+  3000.
 - croner-rust rejects some patterns that are accepted here, like `*,5`, and has two open issues
   that are fixed here: `*/2` in the year field matches odd years, and searches can stop early
   around the day Samoa skipped in 2011.

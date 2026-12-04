@@ -7,7 +7,7 @@ import os
 
 class CronerConan(ConanFile):
     name = "croner"
-    version = "0.2.0"
+    version = "0.3.0"
     license = "MIT"
     url = "https://github.com/Hexagon/croner-cpp"
     homepage = "https://croner.56k.guru"

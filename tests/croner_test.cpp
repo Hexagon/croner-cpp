@@ -5,7 +5,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -17,6 +20,9 @@ using croner::CronOptions;
 using croner::DateRef;
 using croner::Job;
 using croner::JobOptions;
+using croner::Ticker;
+using croner::TickerOptions;
+using croner::TimePoint;
 using namespace std::chrono_literals;
 
 namespace {
@@ -118,6 +124,44 @@ TEST("names, ranges and Sunday as 7") {
                     "2025-01-04T00:00:00.000Z"}));
 }
 
+TEST("previous run from a time with milliseconds") {
+  Cron job("* * * * * *", tz("Etc/UTC"));
+  CHECK_EQ(iso(job.previous_run("2044-04-10T13:34:01.556Z")),
+           std::string("2044-04-10T13:34:01.000Z"));
+}
+
+TEST("interval is kept in real time across a DST gap") {
+  // 2034-10-01 02:00-02:30 does not exist in Australia/Lord_Howe (15:30Z)
+  CronOptions o = tz("Australia/Lord_Howe");
+  o.interval = std::chrono::seconds(2429);
+  // The reference counts as a previous run. 15:30Z would be only 19 minutes after 15:11Z.
+  CHECK_EQ(iso(Cron("0 * * * * *", o).next_runs(3, "2034-09-30T14:30:00Z")),
+           (Strings{"2034-09-30T15:11:00.000Z", "2034-09-30T15:52:00.000Z",
+                    "2034-09-30T16:33:00.000Z"}));
+}
+
+TEST("SUN-SUN is Sunday only") {
+  Cron job("0 0 * * SUN-SUN", tz("Etc/UTC"));
+  CHECK_EQ(iso(job.next_runs(2, "2024-01-01T00:00:00Z")),
+           (Strings{"2024-01-07T00:00:00.000Z", "2024-01-14T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * sun-sun#2", tz("Etc/UTC")).next_run("2024-01-01T00:00:00Z")),
+           std::string("2024-01-14T00:00:00.000Z"));
+}
+
+TEST("names and L must stand alone") {
+  CHECK_THROWS(Cron("0 0 * jan1 *"));
+  CHECK_THROWS(Cron("0 0 * * 1mon"));
+  CHECK_THROWS(Cron("0 0 * * */mon"));
+  CHECK_THROWS(Cron("0 0 * * monday"));
+  CHECK_THROWS(Cron("0 0 * * L"));
+  CHECK_THROWS(Cron("0 0 1L * *"));
+  CHECK_THROWS(Cron("0 0 L,LW * *"));
+  CHECK_EQ(iso(Cron("0 0 L,1 * *", tz("Etc/UTC")).next_runs(2, "2024-01-15T00:00:00Z")),
+           (Strings{"2024-01-31T00:00:00.000Z", "2024-02-01T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * friL", tz("Etc/UTC")).next_run("2024-01-01T00:00:00Z")),
+           std::string("2024-01-26T00:00:00.000Z"));
+}
+
 TEST("question mark is a wildcard") {
   Cron job("0 0 12 ? * MON", tz("Etc/UTC"));
   CHECK_EQ(iso(job.next_run("2024-01-01T12:00:00Z")), std::string("2024-01-08T12:00:00.000Z"));
@@ -139,7 +183,7 @@ TEST("alternative weekdays (Quartz)") {
 }
 
 TEST("days that don't exist in a month don't skip the start of the next month") {
-  // croner.js 11.0.0 tries February 31, rolls over to March 3, and skips March 1
+  // Must not try February 31, roll over to March 3 and skip March 1
   CHECK_EQ(iso(Cron("0 0 1,31 * *", tz("Etc/UTC")).next_runs(3, "2025-02-02T00:00:00Z")),
            (Strings{"2025-03-01T00:00:00.000Z", "2025-03-31T00:00:00.000Z",
                     "2025-04-01T00:00:00.000Z"}));
@@ -349,6 +393,26 @@ TEST("single run in the past has no next run") {
 TEST("single run from a time point") {
   const auto at = croner::Clock::now() + std::chrono::hours(1);
   CHECK(Cron::once(at).next_run().has_value());
+}
+
+TEST("fixed_time_rule") {
+  // 2024-10-27 02:00-03:00 occurs twice in Europe/Stockholm
+  CronOptions o = tz("Europe/Stockholm");
+  const auto from = "2024-10-26T20:00:00Z";
+  CHECK_EQ(iso(Cron("0 1,2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T23:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-27T01:00:00.000Z"}));
+  o.fixed_time_rule = croner::FixedTimeRule::NoWildcard;
+  CHECK_EQ(iso(Cron("0 1,2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T23:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-28T00:00:00.000Z"}));
+  // Steps are interval jobs with either rule
+  CHECK_EQ(iso(Cron("0 0-3/2 * * *", o).next_runs(3, from)),
+           (Strings{"2024-10-26T22:00:00.000Z", "2024-10-27T00:00:00.000Z",
+                    "2024-10-27T01:00:00.000Z"}));
+  // Times in a gap that meet at its end run once
+  CHECK_EQ(iso(Cron("0 0,30 2 * * *", o).next_runs(2, "2024-03-30T20:00:00Z")),
+           (Strings{"2024-03-31T01:00:00.000Z", "2024-04-01T00:00:00.000Z"}));
 }
 
 // --- DST, shared with croner-rust -------------------------------------------------------------
@@ -578,6 +642,142 @@ TEST("single-run job in the past runs only with allow_past") {
   o.allow_past = true;
   Job allowed(Cron::once("2000-01-01T00:00:00Z"), [&] { ++runs; }, o);
   allowed.join();
+  CHECK_EQ(runs.load(), 1);
+}
+
+// --- Ticker ----------------------------------------------------------------------------------
+
+static TimePoint at(const char* iso) { return *Cron::once(iso).once_at(); }
+
+TEST("ticker is due once per run, with an injected clock") {
+  Ticker t(Cron("*/10 * * * * *", tz("Etc/UTC")), {}, at("2024-01-01T00:00:01Z"));
+  CHECK_EQ(iso(t.next_run()), std::string("2024-01-01T00:00:10.000Z"));
+  CHECK(!t.tick(at("2024-01-01T00:00:09.999Z")));
+  CHECK(t.tick(at("2024-01-01T00:00:10.020Z")));
+  CHECK(!t.tick(at("2024-01-01T00:00:10.500Z")));
+  CHECK_EQ(iso(t.previous_run()), std::string("2024-01-01T00:00:10.020Z"));
+  // Missed runs count as one
+  CHECK(t.tick(at("2024-01-01T00:00:45Z")));
+  CHECK_EQ(iso(t.next_run()), std::string("2024-01-01T00:00:50.000Z"));
+}
+
+TEST("ticker max_runs, pause and stop") {
+  TickerOptions o;
+  o.max_runs = 2;
+  Ticker t(Cron("* * * * * *", tz("Etc/UTC")), o, at("2024-01-01T00:00:00Z"));
+  t.pause();
+  CHECK(!t.tick(at("2024-01-01T00:00:01Z")));
+  CHECK_EQ(*t.runs_left(), std::int64_t(2));
+  t.resume();
+  CHECK(t.tick(at("2024-01-01T00:00:02Z")));
+  CHECK(t.tick(at("2024-01-01T00:00:03Z")));
+  CHECK(!t.next_run());
+  CHECK(!t.tick(at("2024-01-01T00:00:04Z")));
+
+  Ticker u(Cron("* * * * * *"));
+  u.stop();
+  CHECK(u.is_stopped());
+  CHECK(!u.next_run());
+}
+
+TEST("ticker keeps the interval and single runs") {
+  CronOptions co = tz("Etc/UTC");
+  co.interval = std::chrono::seconds(30);
+  Ticker t(Cron("* * * * * *", co), {}, at("2024-01-01T00:00:00Z"));
+  CHECK(t.tick(at("2024-01-01T00:00:01Z")));
+  CHECK_EQ(iso(t.next_run()), std::string("2024-01-01T00:00:31.000Z"));
+
+  Ticker past(Cron::once("2000-01-01T00:00:00Z"), {}, at("2024-01-01T00:00:00Z"));
+  CHECK(!past.next_run());
+  TickerOptions o;
+  o.allow_past = true;
+  Ticker allowed(Cron::once("2000-01-01T00:00:00Z"), o, at("2024-01-01T00:00:00Z"));
+  CHECK(allowed.tick(at("2024-01-01T00:00:00Z")));
+  CHECK(!allowed.next_run());
+}
+
+TEST("ticker searches again when the clock goes back") {
+  Ticker t(Cron("0 * * * * *", tz("Etc/UTC")), {}, at("2024-01-01T10:00:30Z"));
+  CHECK(t.tick(at("2024-01-01T10:01:00Z")));
+  CHECK(!t.tick(at("2024-01-01T09:00:30Z")));
+  CHECK_EQ(iso(t.next_run()), std::string("2024-01-01T09:01:00.000Z"));
+}
+
+// --- Executor --------------------------------------------------------------------------------
+
+TEST("executor runs jobs on a queue, and join waits for queued runs") {
+  std::mutex m;
+  std::deque<std::function<void()>> queue;
+  std::atomic<int> runs{0};
+  JobOptions o;
+  o.max_runs = 2;
+  o.executor = [&](std::function<void()> task) {
+    std::lock_guard<std::mutex> lock(m);
+    queue.push_back(std::move(task));
+  };
+  Job job(Cron("* * * * * *"), [&] { ++runs; }, o);
+  std::thread loop([&] {
+    while (runs.load() < 2) {
+      std::function<void()> task;
+      {
+        std::lock_guard<std::mutex> lock(m);
+        if (!queue.empty()) {
+          task = std::move(queue.front());
+          queue.pop_front();
+        }
+      }
+      if (task) task();
+      std::this_thread::sleep_for(10ms);
+    }
+  });
+  job.join();
+  CHECK_EQ(runs.load(), 2);
+  loop.join();
+}
+
+TEST("a dropped task finishes its run") {
+  std::atomic<int> runs{0};
+  JobOptions o;
+  o.max_runs = 1;
+  o.protect = true;
+  o.executor = [](std::function<void()>) {};
+  Job job(Cron("* * * * * *"), [&] { ++runs; }, o);
+  job.join();
+  CHECK_EQ(runs.load(), 0);
+  CHECK(!job.is_busy());
+  CHECK(!job.previous_run());
+}
+
+TEST("executor errors go to on_error") {
+  std::atomic<int> errors{0};
+  JobOptions o;
+  o.max_runs = 1;
+  o.executor = [](std::function<void()>) { throw std::runtime_error("pool closed"); };
+  o.on_error = [&](std::exception_ptr, Job&) { ++errors; };
+  Job job(Cron("* * * * * *"), [] {}, o);
+  job.join();
+  CHECK_EQ(errors.load(), 1);
+  CHECK(!job.is_busy());
+}
+
+TEST("inline executor, and a job destroyed from its own function") {
+  std::atomic<int> runs{0};
+  JobOptions o;
+  o.executor = [](std::function<void()> task) { task(); };
+  o.paused = true;  // until self is set
+  std::unique_ptr<Job> self;
+  std::atomic<bool> done{false};
+  self = std::make_unique<Job>(
+      Cron("* * * * * *"),
+      [&] {
+        ++runs;
+        self.reset();
+        done = true;
+      },
+      o);
+  self->resume();
+  for (int i = 0; i < 40 && !done; ++i) std::this_thread::sleep_for(100ms);
+  CHECK(done.load());
   CHECK_EQ(runs.load(), 1);
 }
 

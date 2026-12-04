@@ -1,7 +1,7 @@
 // Same input format as croner-cpp tests/differential/driver.cpp; prints runs found by croner-rust.
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use croner::parser::CronParser;
+use croner::parser::{CronParser, FixedTimeRule};
 use std::io::{self, BufRead, Write};
 
 fn parse_ref(s: &str, tz: Tz) -> Option<DateTime<Tz>> {
@@ -29,6 +29,11 @@ fn main() {
                 .dom_and_dow(f[3] == "1")
                 .alternative_weekdays(f[4] == "1")
                 .sloppy_ranges(f[5] == "1")
+                .fixed_time_rule(if f[15] == "no-wildcard" {
+                    FixedTimeRule::NoWildcard
+                } else {
+                    FixedTimeRule::SingleValue
+                })
                 .build();
             let cron = match parser.parse(f[0]) {
                 Ok(c) => c,

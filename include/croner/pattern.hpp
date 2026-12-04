@@ -29,6 +29,16 @@ enum class Mode {
   SixOrSevenParts,  ///< 6 or 7 fields
 };
 
+/// Which jobs are fixed-time jobs, for DST handling. A fixed-time job runs once when its time
+/// occurs twice, and after the gap when its time is skipped. Other jobs are interval jobs.
+enum class FixedTimeRule {
+  /// A single value in each of seconds, minutes and hours, e.g. "0 30 2 * * *"
+  SingleValue,
+  /// No wildcard or step in seconds, minutes and hours, so lists and ranges such as
+  /// "0 30 2,14 * * *" count too. Closer to Vixie cron.
+  NoWildcard,
+};
+
 namespace detail {
 
 /// Bitmasks for the nth weekday of the month (FRI#2) and the last one (FRIL)
@@ -46,6 +56,7 @@ struct PatternOptions {
   bool alternative_weekdays = false;
   /// Allow non-standard stepping like "/10" and "5/5"
   bool sloppy_ranges = false;
+  FixedTimeRule fixed_time_rule = FixedTimeRule::SingleValue;
 };
 
 /// A parsed cron pattern.
@@ -74,7 +85,7 @@ class CronPattern {
   bool star_year = false;
   /// "+" in day-of-week: day-of-month AND day-of-week
   bool use_and_logic = false;
-  /// Seconds, minutes and hours each have a single value, without wildcard or step
+  /// A fixed-time job, see FixedTimeRule
   bool is_fixed_time = false;
 
   /// @throws CronError on invalid patterns
@@ -164,49 +175,67 @@ class CronPattern {
     }
   }
 
-  /// Leading whitespace, an optional sign, then digits up to the first non-digit. nullopt if
-  /// there are no digits. Saturates instead of overflowing.
+  /// A non-empty string of digits, nullopt for anything else. Saturates instead of overflowing.
   static std::optional<std::int64_t> parse_int(std::string_view s) {
-    std::size_t i = 0;
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    bool neg = false;
-    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-      neg = s[i] == '-';
-      ++i;
-    }
-    const std::size_t start = i;
+    if (s.empty()) return std::nullopt;
     std::int64_t v = 0;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-      if (v < 1000000000000LL) v = v * 10 + (s[i] - '0');
-      ++i;
+    for (char c : s) {
+      if (c < '0' || c > '9') return std::nullopt;
+      if (v < 1000000000000LL) v = v * 10 + (c - '0');
     }
-    if (i == start) return std::nullopt;
-    return neg ? -v : v;
+    return v;
   }
 
-  /// Case-insensitive replace of all occurrences
-  static std::string replace_all_ci(const std::string& s, std::string_view from,
-                                    std::string_view to) {
-    std::string out;
-    const std::string upper = to_upper(s);
-    const std::string from_upper = to_upper(std::string(from));
-    std::size_t pos = 0;
-    for (;;) {
-      const std::size_t p = upper.find(from_upper, pos);
-      if (p == std::string::npos) break;
-      out.append(s, pos, p - pos);
-      out.append(to);
-      pos = p + from.size();
-    }
-    out.append(s, pos, std::string::npos);
-    return out;
-  }
-
+  /// Replace month or weekday names with their numbers (names[i] is first + i). A name stands
+  /// alone, not as part of a word or a number: "jan1" and "monday" are rejected. In the day of
+  /// week field, a name can be followed by L ("FRIL"), and with Sunday as 0, Sunday at the end
+  /// of a range is 7, so that "SAT-SUN" works, except in "SUN-SUN".
   template <std::size_t N>
-  static std::string replace_alpha(std::string conf,
-                                   const std::array<std::pair<const char*, const char*>, N>& map) {
-    for (const auto& [name, value] : map) conf = replace_all_ci(conf, name, value);
-    return conf;
+  std::string replace_names(const std::string& field, const std::array<std::string_view, N>& names,
+                            int first, Part type) const {
+    const auto is_alpha = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
+    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    const bool weekday_field = type == Part::DayOfWeek;
+    const bool sunday_end_is_7 = weekday_field && first == 0;
+    std::string out;
+    std::size_t sunday_at = std::string::npos;  // out.size() after a lower bound Sunday
+    std::size_t i = 0;
+    while (i < field.size()) {
+      if (!is_alpha(field[i])) {
+        out += field[i++];
+        continue;
+      }
+      std::size_t end = i;
+      while (end < field.size() && is_alpha(field[end])) ++end;
+      const std::string word = to_lower(field.substr(i, end - i));
+      if (word.size() < 3) {  // L, W and similar are checked later
+        out += field.substr(i, end - i);
+        i = end;
+        continue;
+      }
+      std::size_t index = N;
+      for (std::size_t k = 0; k < N; ++k)
+        if (word.compare(0, 3, names[k]) == 0) index = k;
+      const bool trailing_l = word.size() == 4 && word[3] == 'l' && weekday_field;
+      if (index == N || (word.size() > 3 && !trailing_l)) {
+        fail("unknown name '" + field.substr(i, end - i) + "' in the " + part_name(type) +
+             " field");
+      }
+      const char before = i > 0 ? field[i - 1] : ',';
+      const char after = end < field.size() ? field[end] : ',';
+      if (is_digit(before) || before == '/' || before == '#' || is_digit(after)) {
+        fail("'" + field + "' in the " + part_name(type) + " field: a name must stand alone");
+      }
+      int value = first + static_cast<int>(index);
+      if (sunday_end_is_7 && index == 0 && before == '-') {
+        if (sunday_at != out.size() - 1) value = 7;
+      }
+      out += std::to_string(value);
+      if (sunday_end_is_7 && index == 0) sunday_at = out.size();
+      if (trailing_l) out += field[end - 1];
+      i = end;
+    }
+    return out;
   }
 
   void parse() {
@@ -281,10 +310,17 @@ class CronPattern {
       last_weekday = true;
       parts[3] = "";
     } else if (contains(to_upper(parts[3]), 'L')) {
-      std::string stripped;
-      for (char c : parts[3])
-        if (c != 'L' && c != 'l') stripped += c;
-      parts[3] = stripped;
+      // L stands alone in a list: "L" or "1,15,L", not "1L" or "L,LW"
+      std::string rest;
+      for (const auto& item : split(parts[3], ',')) {
+        if (to_upper(item) == "L") continue;
+        if (to_upper(item) == "LW") fail("LW can not be in a list in the day of month field");
+        if (item.empty() || contains(to_upper(item), 'L')) {
+          fail("'" + item + "' in the day of month field: L must stand alone");
+        }
+        rest += (rest.empty() ? "" : ",") + item;
+      }
+      parts[3] = rest;
       last_day_of_month = true;
     }
 
@@ -292,45 +328,13 @@ class CronPattern {
     if (parts[6] == "*") star_year = true;
 
     // Names of months and weekdays
-    static const std::array<std::pair<const char*, const char*>, 12> month_names = {{
-        {"jan", "1"},
-        {"feb", "2"},
-        {"mar", "3"},
-        {"apr", "4"},
-        {"may", "5"},
-        {"jun", "6"},
-        {"jul", "7"},
-        {"aug", "8"},
-        {"sep", "9"},
-        {"oct", "10"},
-        {"nov", "11"},
-        {"dec", "12"},
-    }};
-    // "-sun" must come before "sun": Sunday as the upper value of a range is 7
-    static const std::array<std::pair<const char*, const char*>, 8> day_names = {{
-        {"-sun", "-7"},
-        {"sun", "0"},
-        {"mon", "1"},
-        {"tue", "2"},
-        {"wed", "3"},
-        {"thu", "4"},
-        {"fri", "5"},
-        {"sat", "6"},
-    }};
-    static const std::array<std::pair<const char*, const char*>, 7> day_names_quartz = {{
-        {"sun", "1"},
-        {"mon", "2"},
-        {"tue", "3"},
-        {"wed", "4"},
-        {"thu", "5"},
-        {"fri", "6"},
-        {"sat", "7"},
-    }};
-    if (parts[4].size() >= 3) parts[4] = replace_alpha(parts[4], month_names);
-    if (parts[5].size() >= 3) {
-      parts[5] = options_.alternative_weekdays ? replace_alpha(parts[5], day_names_quartz)
-                                               : replace_alpha(parts[5], day_names);
-    }
+    static constexpr std::array<std::string_view, 12> month_names = {
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
+    static constexpr std::array<std::string_view, 7> day_names = {"sun", "mon", "tue", "wed",
+                                                                  "thu", "fri", "sat"};
+    parts[4] = replace_names(parts[4], month_names, 1, Part::Month);
+    parts[5] =
+        replace_names(parts[5], day_names, options_.alternative_weekdays ? 1 : 0, Part::DayOfWeek);
 
     // "+" in day-of-week: AND with day-of-month
     if (!parts[5].empty() && parts[5][0] == '+') {
@@ -361,8 +365,9 @@ class CronPattern {
     part_to_set(Part::DayOfWeek, parts[5], options_.alternative_weekdays ? -1 : 0);
     part_to_set(Part::Year, parts[6], 0);
 
-    const auto is_fixed = [](const std::string& part, std::size_t count) {
-      return !contains(part, '*') && !contains(part, '/') && count == 1;
+    const bool single_value = options_.fixed_time_rule == FixedTimeRule::SingleValue;
+    const auto is_fixed = [single_value](const std::string& part, std::size_t count) {
+      return !contains(part, '*') && !contains(part, '/') && (!single_value || count == 1);
     };
     is_fixed_time = is_fixed(parts[0], second.count()) && is_fixed(parts[1], minute.count()) &&
                     is_fixed(parts[2], hour.count());
@@ -414,8 +419,15 @@ class CronPattern {
     const auto [rest, nth] = extract_nth(conf, type);
     const bool nearest = contains(to_upper(conf), 'W');
     if (type != Part::Day && nearest) fail("W is only allowed in the day of month field");
-    if (nearest) type = Part::NearestWeekdays;
-    const auto v = parse_int(rest);
+    std::string_view digits = rest;
+    if (nearest) {
+      type = Part::NearestWeekdays;
+      if (digits.empty() || (digits.back() != 'W' && digits.back() != 'w')) {
+        fail("'" + conf + "' is not a valid nearest weekday (dayW)");
+      }
+      digits.remove_suffix(1);
+    }
+    const auto v = parse_int(digits);
     if (!v)
       fail(std::string("'") + conf + "' in the " + part_name(type) + " field is not a number");
     set_part(type, *v + offset, nth);
@@ -497,6 +509,7 @@ class CronPattern {
             "L after a value is only allowed in the day of week field (use L alone for the "
             "last day of the month)");
       }
+      if (conf.size() == 1) fail("L in the day of week field must follow a weekday, e.g. 5L");
       return {conf.substr(0, conf.size() - 1), std::string("L")};
     }
     return {conf, std::nullopt};
@@ -533,7 +546,8 @@ class CronPattern {
     std::int64_t start = 0;
     if (pieces[0] != "*") {
       const auto s = parse_int(pieces[0]);
-      start = s ? *s + offset : length(type);  // not a number: no values
+      if (!s) fail("'" + conf + "' is not a valid step (*/step)");
+      start = *s + offset;
     }
 
     const auto steps = parse_int(pieces[1]);
