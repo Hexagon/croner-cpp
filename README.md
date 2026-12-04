@@ -321,6 +321,8 @@ Known differences from the other implementations, all deliberate:
   that are fixed here: `*/2` in the year field matches odd years, and searches can stop early
   around the day Samoa skipped in 2011.
 - Before 1900, results can differ where the time zone databases differ.
+- A date without `Z` or an offset is wall clock time in the job's zone, also when the host's
+  own zone skips that time (croner.js reads it through the host's zone).
 
 ## Tests
 
