@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased
+
+In step with croner.js 11.2.0 (unreleased, `11.2.0-dev.3`). The differential test now compares
+with croner.js 11.2.0-dev.3. Some patterns that used to parse are now rejected.
+
+### Changed
+
+- A stepped range must end inside its field, also when the step never reaches the end
+  (OCPS 1.0, Out-of-Range Values): `1-60/10 * * * *`, `0 1-24/2 * * *`, `0 0 * * 0-8/3` and
+  `50-99/55 * * * *` are rejected. Use the field's maximum (`1-59/10`). Sunday as `7` in
+  standard mode is still allowed.
+- With `alternative_weekdays`, a day-of-week value of `8` is rejected. It was read as Sunday.
+- `L` and `LW` can be items of a day-of-month list, as in croner.js and croner-rust:
+  `0 0 L,LW * *` and `0 0 1W,15W,LW * *`.
+- With `alternative_weekdays`, day-of-week ranges that end on Sunday wrap around the week, as
+  in Quartz, croner.js and croner-rust: `SAT-SUN`, `MON-SUN` and `SAT-SUN/2` were rejected
+  ("starts after it ends").
+
+### Fixed
+
+- A day field whose first list item is `*` is unrestricted (OCPS 1.0 section 6.1), so
+  `0 12 *,1 * MON` runs on Mondays only and `0 12 1 * *,MON` on the 1st only. Both ran every day.
+- `day_offset` moved each run by 24-hour steps, so runs were an hour off across a DST change:
+  `0 0 * * *` in `Europe/Stockholm` with `day_offset = -1` ran at 23:00 on 29 March 2025 and not
+  on 30 March. Runs now move by calendar days, at the same wall clock time, and the DST rules
+  apply on the day of the run. Single runs move the same way.
+- With an `interval` and a `start_at` in the future, `next_run()` without a reference returned
+  `start_at` itself, even when the pattern doesn't match it. The first run is now the first match
+  from `start_at` on.
+- With an `interval` and a `start_at` in the past, the next run could be skipped:
+  `0 0 0 * * *` with a one-hour interval and `start_at` two hours ago gave the midnight after
+  next. The runs since `start_at` are now counted from the first match, and the search continues
+  from the last run it found instead of walking every run since `start_at` on each call.
+- `previous_runs()` listed a single run before `start_at`, although it never runs.
+- `previous_runs()` skipped `W` and `LW` days that are later in the month than the other days of
+  month in the pattern: `0 0 5,15W * *` went from 5 January to 5 December, without 16 December.
+- A `Job` paused, or blocked by `protect`, over a run could run off-pattern 30 seconds later, when
+  the next run was more than 30 seconds away. A `Ticker` paused over a run was due again at the
+  first tick after `resume()`. As croner.js #513.
+- A `Job` with an `interval` longer than 30 seconds ran late, at the first 30-second wakeup after
+  its run time: `interval` 31 ran every 60 seconds. As croner.js #510.
+- `is_busy()` and `protect` were cleared when one of two overlapping runs ended (`trigger()`
+  during a run, or no `protect`), so `protect` let a scheduled run start while the other run
+  was still going.
+
 ## 0.3.0
 
 In step with croner.js 11.0.1 and croner-rust 5.0.1. Some patterns that used to parse are now

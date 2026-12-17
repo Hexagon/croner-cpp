@@ -320,8 +320,11 @@ class CronDate {
         break;
       }
     }
+    // A day can't be after the last day of the month. L, LW, W and day-of-week patterns search
+    // from the last day of the month, as their days are not in the day bits.
     if (target == Target::Day) {
       const int last = last_day_of_month(year, month);
+      if (pattern.last_weekday || pattern.nearest_weekdays.any()) return last;
       return pattern.last_day_of_month || !pattern.star_dow ? last : (std::min)(max_value, last);
     }
     return max_value;

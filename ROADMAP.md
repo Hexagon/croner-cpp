@@ -40,8 +40,6 @@ Found by the differential test and fixed:
 
 Not ported, on purpose:
 
-- Quartz-style wrapping day-of-week ranges (`SAT-SUN` with `alternative_weekdays`, croner-rust
-  5.0.1). croner.js still rejects them. Port when croner.js does.
 - croner-rust runs a fixed-time job at the end of a DST gap that ends on the next day (Samoa,
   2011-12-30). croner.js and this library skip it ("on the same day"). Raise upstream so the
   implementations agree, then follow croner.js.

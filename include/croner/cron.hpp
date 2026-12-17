@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -191,6 +192,10 @@ class Cron {
     std::optional<Millis> start_at;
     std::optional<Millis> stop_at;
     Millis start_at_rounding_ms = 0;
+    // The last run found between start_at and now with an interval, see calculate_previous_run.
+    // A cache only: the runs since start_at are the same on every call.
+    mutable std::mutex last_interval_run_mtx;
+    mutable std::optional<Millis> last_interval_run;
   };
   std::shared_ptr<const Data> d_;
 
@@ -241,31 +246,64 @@ class Cron {
     return to_cron_date(*d_, *ref).get_time();
   }
 
-  Millis offset_ms() const {
-    return static_cast<Millis>(d_->options.day_offset) * detail::MS_PER_DAY;
+  /// A date moved `days` calendar days, at the same wall clock time
+  static CronDate shift_days(const CronDate& date, int days) {
+    CronDate shifted = date;
+    if (days == 0) return shifted;
+    const auto moved = detail::civil_from_days(
+        detail::days_from_civil(date.year, date.month + 1, date.day) + days);
+    shifted.year = static_cast<int>(moved.year);
+    shifted.month = moved.month - 1;
+    shifted.day = moved.day;
+    return shifted;
   }
 
-  std::optional<CronDate> shift(const std::optional<Millis>& ms) const {
-    if (!ms) return std::nullopt;
-    return CronDate(*ms - offset_ms(), d_->tz);
+  /// The wall clock time the pattern is matched against, for an instant the job could run at:
+  /// the wall clock time of the instant, moved back day_offset calendar days
+  CronDate pattern_date(Millis ms) const {
+    return shift_days(CronDate(ms, d_->tz), -d_->options.day_offset);
+  }
+
+  /// When a single-run schedule runs: its date moved day_offset calendar days, at the same wall
+  /// clock time. If that time doesn't exist (spring forward) it runs at the end of the gap, and
+  /// if it occurs twice (fall back) at the first occurrence.
+  std::optional<Millis> once_run() const {
+    if (!d_->once || d_->options.day_offset == 0) return d_->once;
+    const CronDate run = shift_days(CronDate(*d_->once, d_->tz), d_->options.day_offset);
+    const auto& tz = *d_->tz;
+    if (tz.is_fixed()) return run.get_time();
+    detail::DateTime local;
+    local.year = run.year;
+    local.month = run.month + 1;
+    local.day = run.day;
+    local.hour = run.hour;
+    local.minute = run.minute;
+    local.second = run.second;
+    const auto r = detail::resolve_local(local, tz);
+    const Millis at =
+        r.kind == detail::LocalResolution::Single || r.kind == detail::LocalResolution::Ambiguous
+            ? r.a
+            : detail::find_offset_change(r.a, r.b, tz);
+    return at + run.ms;
+  }
+
+  /// Whether a single run is before start_at. The single run is an exact instant, so it is
+  /// compared with start_at as given, before it was rounded up to a whole second.
+  bool is_before_start_at(Millis once) const {
+    return d_->start_at && once < *d_->start_at - d_->start_at_rounding_ms;
   }
 
   /// The next run after `reference`, or after `now` if there is no reference.
   /// `last_run` is the last run of a job using this schedule, and `allow_past` lets a single run
-  /// in the past be returned (both for Job).
+  /// in the past be returned (both for Job). The reference, start_at and stop_at are compared
+  /// with the time the job runs, day_offset included.
   std::optional<Millis> next_target(const std::optional<Millis>& reference, Millis now,
                                     const std::optional<Millis>& last_run, bool allow_past) const {
-    const auto next = next_(shift(reference), now - offset_ms(), shift(d_->start_at),
-                            shift(d_->stop_at), last_run, allow_past);
-    if (!next) return std::nullopt;
-    return next->get_time() + offset_ms();
+    return next_(reference, now, last_run, allow_past);
   }
 
   std::optional<Millis> previous_target(const std::optional<Millis>& reference, Millis now) const {
-    const auto previous =
-        previous_(*shift(reference ? *reference : now), shift(d_->start_at), shift(d_->stop_at));
-    if (!previous) return std::nullopt;
-    return previous->get_time() + offset_ms();
+    return previous_(reference ? *reference : now);
   }
 
   std::vector<TimePoint> enumerate_runs(std::size_t n, std::optional<Millis> current,
@@ -282,90 +320,80 @@ class Cron {
     return out;
   }
 
-  std::optional<CronDate> next_(std::optional<CronDate> previous_run, Millis now,
-                                const std::optional<CronDate>& start_at,
-                                const std::optional<CronDate>& stop_at,
-                                const std::optional<Millis>& last_run, bool allow_past) const {
+  std::optional<Millis> next_(std::optional<Millis> previous_run, Millis now,
+                              const std::optional<Millis>& last_run, bool allow_past) const {
+    const auto& start_at = d_->start_at;
+    const auto& stop_at = d_->stop_at;
     const bool is_enumerating = previous_run.has_value();
     bool has_previous_run = previous_run.has_value() || last_run.has_value();
 
-    // With start_at and an interval, and no previous run: when the last run should have been
-    bool start_at_in_future_with_interval = false;
+    // With start_at and an interval, and no previous run: when the last run should have been.
+    // With start_at in the future there is none, and the first run is the first match from
+    // start_at on, not delayed by the interval.
     if (!previous_run && start_at && d_->search.interval) {
       previous_run = calculate_previous_run(*start_at, now);
-      if (previous_run) has_previous_run = true;
-      start_at_in_future_with_interval = !previous_run;
+      has_previous_run = previous_run.has_value();
     }
 
     // Search from the exact reference instant
-    CronDate prev = previous_run ? *previous_run : CronDate(now, d_->tz);
-    Millis reference_ms = prev.get_time();
+    Millis reference_ms = previous_run ? *previous_run : now;
 
-    // Never search from before start_at
-    if (start_at && reference_ms < start_at->get_time()) {
-      prev = start_at_in_future_with_interval ? *start_at
-                                              : CronDate(start_at->get_time() - 1000, d_->tz);
-      reference_ms = prev.get_time();
+    // Never search from before start_at. A run before start_at does not count, so the interval
+    // does not delay the first run.
+    if (start_at && reference_ms < *start_at) {
+      reference_ms = *start_at - 1000;
+      has_previous_run = false;
     }
 
-    std::optional<CronDate> next_run;
-    if (d_->once) {
-      const Millis once_ms = *d_->once;
-      const Millis past_ms = reference_ms - once_ms;
-      if ((start_at && once_ms < start_at->get_time() - d_->start_at_rounding_ms) ||
-          (last_run && once_ms + offset_ms() <= *last_run) ||
+    std::optional<Millis> next_run;
+    if (const auto once = once_run()) {
+      const Millis past_ms = reference_ms - *once;
+      if (is_before_start_at(*once) || (last_run && *once <= *last_run) ||
           (is_enumerating ? past_ms >= 0 : (past_ms > 1000 && !allow_past))) {
         return std::nullopt;
       }
-      next_run = CronDate(once_ms, d_->tz);
-    } else if (start_at_in_future_with_interval) {
-      next_run = prev;
-    } else {
-      next_run = find_occurrence(prev, reference_ms, 1, has_previous_run);
+      next_run = *once;
+    } else if (const auto found = find_occurrence(reference_ms, 1, has_previous_run)) {
+      next_run = found->get_time();
     }
 
-    if (!next_run || (stop_at && next_run->get_time() >= stop_at->get_time())) {
-      return std::nullopt;
-    }
+    if (!next_run || (stop_at && *next_run >= *stop_at)) return std::nullopt;
     return next_run;
   }
 
-  std::optional<CronDate> previous_(const CronDate& reference,
-                                    const std::optional<CronDate>& start_at,
-                                    const std::optional<CronDate>& stop_at) const {
-    Millis reference_ms = reference.get_time();
-    if (stop_at && reference_ms > stop_at->get_time()) reference_ms = stop_at->get_time();
+  std::optional<Millis> previous_(Millis reference_ms) const {
+    if (d_->stop_at && reference_ms > *d_->stop_at) reference_ms = *d_->stop_at;
 
-    if (d_->once) {
-      if (*d_->once < reference_ms) return CronDate(*d_->once, d_->tz);
+    // A single run before start_at never runs, see next_
+    if (const auto once = once_run()) {
+      if (!is_before_start_at(*once) && *once < reference_ms) return once;
       return std::nullopt;
     }
 
-    const auto previous = find_occurrence(CronDate(reference_ms, d_->tz), reference_ms, -1, false);
-    if (!previous || (start_at && previous->get_time() < start_at->get_time())) {
-      return std::nullopt;
-    }
-    return previous;
+    const auto previous = find_occurrence(reference_ms, -1, false);
+    if (!previous || (d_->start_at && previous->get_time() < *d_->start_at)) return std::nullopt;
+    return previous->get_time();
   }
 
   /// The run after (direction 1) or before (-1) reference_ms, found by walking the pattern's
   /// wall clock times from start. Searches both passes of a repeated local time when the
   /// reference is on one of them.
-  std::optional<CronDate> find_occurrence(const CronDate& start, Millis reference_ms, int direction,
+  /// With day_offset, the walk is over the wall clock times the pattern is matched against, see
+  /// pattern_date and run_at_.
+  std::optional<CronDate> find_occurrence(Millis reference_ms, int direction,
                                           bool has_previous_run) const {
     // With an interval, a run after a previous run (or any run before the reference) is at
     // least an interval away in real time, also across a DST gap or overlap
-    std::optional<CronDate> shifted;
     const std::int64_t interval = d_->search.interval;
     if (interval > 1 && (direction == -1 || has_previous_run)) {
       reference_ms += (interval - 1) * 1000 * direction;
-      shifted = CronDate(reference_ms, d_->tz);
-      if (shifted->year < 1 || shifted->year > detail::MAX_YEAR) return std::nullopt;
+      const CronDate shifted(reference_ms, d_->tz);
+      if (shifted.year < 1 || shifted.year > detail::MAX_YEAR) return std::nullopt;
       has_previous_run = false;
     }
     const auto& tz = *d_->tz;
     const auto found =
-        walk(shifted ? *shifted : start, reference_ms, direction, has_previous_run, false);
+        walk(pattern_date(reference_ms), reference_ms, direction, has_previous_run, false);
     // A fixed-time job never runs on the later pass, and a fixed UTC offset has no DST
     if ((d_->pattern->is_fixed_time && direction == 1) || tz.is_fixed()) return found;
     if (detail::fold_of(reference_ms, tz) !=
@@ -379,7 +407,7 @@ class Cron {
                             : detail::find_offset_change(ms - detail::MS_PER_DAY, ms, tz) - 1000;
     // A match before the edge beats anything on the other pass
     if (found && (edge - found->get_time()) * direction > 0) return found;
-    const auto other = walk(CronDate(edge, d_->tz), edge - direction, direction, false, true);
+    const auto other = walk(pattern_date(edge), edge - direction, direction, false, true);
     if (!found || !other) return found ? found : other;
     return (found->get_time() - other->get_time()) * direction > 0 ? other : found;
   }
@@ -405,9 +433,11 @@ class Cron {
     return std::nullopt;
   }
 
-  /// When a candidate wall clock time runs, if it is ahead of the reference
-  std::optional<Millis> run_at_(const CronDate& candidate, Millis reference_ms,
-                                int direction) const {
+  /// When a matching wall clock time runs, if it is ahead of the reference. With day_offset, the
+  /// job runs at the same wall clock time day_offset calendar days later, and the DST rules apply
+  /// on that day.
+  std::optional<Millis> run_at_(const CronDate& match, Millis reference_ms, int direction) const {
+    const CronDate candidate = shift_days(match, d_->options.day_offset);
     const auto& tz = *d_->tz;
     const auto is_ahead = [&](Millis d) { return (d - reference_ms) * direction > 0; };
     if (tz.is_fixed()) {
@@ -448,14 +478,37 @@ class Cron {
     return std::nullopt;
   }
 
-  std::optional<CronDate> calculate_previous_run(const CronDate& start_at, Millis now) const {
-    if (start_at.get_time() > now) return std::nullopt;
+  /// With start_at and an interval and no previous run: the last run there would have been
+  /// between start_at and now. nullopt if the first run, the first match from start_at on, is
+  /// still ahead.
+  std::optional<Millis> calculate_previous_run(Millis start_at, Millis now) const {
+    if (start_at > now) return std::nullopt;
+
+    // The runs since start_at are the same on every call, so continue from the last one found
+    // instead of walking all of them again. Start over if it is after now, as when the clock
+    // went back or a search is from an earlier time.
+    std::optional<Millis> previous;
+    {
+      std::lock_guard<std::mutex> lock(d_->last_interval_run_mtx);
+      if (d_->last_interval_run && *d_->last_interval_run <= now) previous = d_->last_interval_run;
+    }
+    if (!previous) {
+      // start_at is not a run unless the pattern matches it, so start from the first match
+      const auto first = find_occurrence(start_at - 1000, 1, false);
+      if (!first || first->get_time() > now) return std::nullopt;
+      previous = first->get_time();
+    }
+
     const Millis interval_ms = d_->search.interval * 1000;
-    CronDate previous = start_at;
-    while (previous.get_time() + interval_ms <= now) {
-      CronDate next = previous;
-      if (!next.increment(*d_->pattern, d_->search, true)) break;
-      previous = next;
+    while (*previous + interval_ms <= now) {
+      const auto next = find_occurrence(*previous, 1, true);
+      // A run after now has not happened yet, it is the next run
+      if (!next || next->get_time() > now) break;
+      previous = next->get_time();
+    }
+    {
+      std::lock_guard<std::mutex> lock(d_->last_interval_run_mtx);
+      d_->last_interval_run = previous;
     }
     return previous;
   }
