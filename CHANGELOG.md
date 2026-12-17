@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 In step with croner.js 11.2.0 (unreleased, `11.2.0-dev.3`). The differential test now compares
 with croner.js 11.2.0-dev.3. Some patterns that used to parse are now rejected.
