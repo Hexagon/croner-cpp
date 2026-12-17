@@ -196,6 +196,11 @@ const inHostGap = (ref: string) => {
   const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
   return d.getHours() !== +m[4] || d.getMinutes() !== +m[5];
 };
+// Known divergence (croner.js bug, Hexagon/croner#515): with sloppyRanges, croner.js accepts a step
+// whose start is outside the field (60/5, 8/2) and leaves it out, and never runs 7/n in day of
+// week. Croner for C++ rejects such a start (OCPS 1.0) and reads 7/n as Sunday.
+const sloppyStart = (c: string[], js: string, cpp: string) =>
+  c[5] === "1" && /(^|[\s,])\d+\/\d/.test(c[0]) && (cpp === "ERR" || js === "-");
 let failures = 0, errors = 0, empty = 0, known = 0;
 for (let i = 0; i < list.length; i++) {
   const js = runJs(list[i]);
@@ -204,7 +209,7 @@ for (let i = 0; i < list.length; i++) {
   if (
     js !== cpp[i] &&
     ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])) ||
-      inHostGap(list[i][11]))
+      inHostGap(list[i][11]) || sloppyStart(list[i], js, cpp[i]))
   ) {
     known++;
   } else if (js !== cpp[i]) {

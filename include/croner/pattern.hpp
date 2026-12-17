@@ -591,6 +591,21 @@ class CronPattern {
     if (!steps) fail("'" + conf + "' is not a valid step (*/step)");
     const int len = length(type);
     validate_range(0, len - 1, *steps, type, conf);
+    // There is no year 0, so a step past the last year matches no year
+    if (type == Part::Year && *steps > MAX_YEAR) {
+      fail("the step in '" + conf + "' is larger than the year field (" + std::to_string(MAX_YEAR) +
+           ")");
+    }
+
+    if (pieces[0] != "*") {
+      // A start outside the field is an error, as any out-of-range value (OCPS 1.0)
+      if (type == Part::DayOfWeek && start == 7 && !options_.alternative_weekdays) {
+        // 7/n is 7-7/n, Sunday only, as in croner-rust and croner-dotnet
+        set_part(type, 0, nth);
+        return;
+      }
+      check_index(type, start);
+    }
 
     for (std::int64_t i = start; i < len; i += *steps) {
       if (type == Part::Year && i == 0) continue;  // There is no year 0

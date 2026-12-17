@@ -12,6 +12,11 @@ with croner.js 11.2.0-dev.3. Some patterns that used to parse are now rejected.
   `50-99/55 * * * *` are rejected. Use the field's maximum (`1-59/10`). Sunday as `7` in
   standard mode is still allowed.
 - With `alternative_weekdays`, a day-of-week value of `8` is rejected. It was read as Sunday.
+- With `sloppy_ranges`, a step must start inside its field (OCPS 1.0): `60/5`, `0 24/2 * * *`,
+  `0 0 * * 8/2` and a year of `0/2` are rejected. They never matched, or skipped year 0. `7/2`
+  in day of week is `7-7/2`, Sunday only, as in croner-rust and croner-dotnet; it never ran. A
+  wildcard year step past the last year (`*/10000`) is rejected. The differential test lists
+  these as a known divergence from croner.js (Hexagon/croner#515) (#14).
 - `L` and `LW` can be items of a day-of-month list, as in croner.js and croner-rust:
   `0 0 L,LW * *` and `0 0 1W,15W,LW * *`.
 - With `alternative_weekdays`, day-of-week ranges that end on Sunday wrap around the week, as

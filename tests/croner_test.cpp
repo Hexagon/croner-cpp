@@ -374,6 +374,21 @@ TEST("stepped ranges must end inside the field (OCPS 1.0 Out-of-Range Values)") 
            (Strings{"2025-01-03T00:00:00.000Z", "2025-01-05T00:00:00.000Z"}));
 }
 
+TEST("sloppy steps must start inside the field, 7/n is Sunday") {
+  CronOptions o = tz("Etc/UTC");
+  o.sloppy_ranges = true;
+  for (const char* p : {"60/5 * * * * *", "0 24/2 * * *", "0 0 32/5 * *", "0 0 1 13/2 *",
+                        "0 0 * * 8/2", "0 0 0 1 1 * 0/2", "0 0 0 1 1 * 10000/2"}) {
+    CHECK_THROWS(Cron(p, o));
+  }
+  CHECK_EQ(iso(Cron("0 0 * * 7/2", o).next_runs(2, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-05T00:00:00.000Z", "2025-01-12T00:00:00.000Z"}));
+  // A year step past the last year matches no year
+  CHECK_THROWS(Cron("0 0 0 1 1 * */10000"));
+  CHECK_EQ(iso(Cron("0 0 0 1 1 * */9999", tz("Etc/UTC")).next_run("2025-01-01T00:00:00Z")),
+           std::string("9999-01-01T00:00:00.000Z"));
+}
+
 TEST("alternative weekday ranges ending on Sunday wrap around the week") {
   CronOptions o = tz("Etc/UTC");
   o.alternative_weekdays = true;
