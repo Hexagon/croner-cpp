@@ -305,26 +305,35 @@ class CronPattern {
           if (c == '?') c = '*';
     }
 
-    // L and LW in day-of-month
-    if (to_upper(parts[3]) == "LW") {
-      last_weekday = true;
-      parts[3] = "";
-    } else if (contains(to_upper(parts[3]), 'L')) {
-      // L stands alone in a list: "L" or "1,15,L", not "1L" or "L,LW"
+    // A day field is unrestricted when its first list item is "*" (OCPS 1.0 section 6.1), so
+    // "*,1" combines with the other day field like "*"
+    const auto starts_with_star = [](const std::string& field) {
+      return field == "*" || field.rfind("*,", 0) == 0;
+    };
+    star_dom = starts_with_star(parts[3]);
+
+    // L and LW in day-of-month stand alone, also in a list: "L", "1,15,L", "L,LW" or
+    // "1W,15W,LW", not "1L" or "LW5"
+    if (contains(to_upper(parts[3]), 'L')) {
       std::string rest;
       for (const auto& item : split(parts[3], ',')) {
-        if (to_upper(item) == "L") continue;
-        if (to_upper(item) == "LW") fail("LW can not be in a list in the day of month field");
-        if (item.empty() || contains(to_upper(item), 'L')) {
-          fail("'" + item + "' in the day of month field: L must stand alone");
+        const std::string upper = to_upper(item);
+        if (upper == "L") {
+          last_day_of_month = true;
+          continue;
+        }
+        if (upper == "LW") {
+          last_weekday = true;
+          continue;
+        }
+        if (item.empty() || contains(upper, 'L')) {
+          fail("'" + item + "' in the day of month field: L and LW must stand alone");
         }
         rest += (rest.empty() ? "" : ",") + item;
       }
       parts[3] = rest;
-      last_day_of_month = true;
     }
 
-    if (parts[3] == "*") star_dom = true;
     if (parts[6] == "*") star_year = true;
 
     // Names of months and weekdays
@@ -343,7 +352,7 @@ class CronPattern {
       if (parts[5].empty()) fail("the day of week field is empty after '+'");
     }
 
-    if (parts[5] == "*") star_dow = true;
+    star_dow = starts_with_star(parts[5]);
 
     switch (mode) {
       case Mode::FivePart:
@@ -433,15 +442,17 @@ class CronPattern {
     set_part(type, *v + offset, nth);
   }
 
-  void set_part(Part part, std::int64_t index, const Nth& nth) {
+  /// Fails if an index (a value after its offset) is outside its field. Returns the index, with
+  /// Sunday as 7 read as 0 in the day of week field (not with alternative_weekdays, where 7 is
+  /// Saturday and an index of 7 comes from an 8).
+  std::int64_t check_index(Part part, std::int64_t index) const {
     if (part == Part::DayOfWeek) {
-      if (index == 7) index = 0;
+      if (index == 7 && !options_.alternative_weekdays) index = 0;
       if (index < 0 || index > 6) {
         fail("day of week " + std::to_string(index - (options_.alternative_weekdays ? -1 : 0)) +
              " is out of range");
       }
-      set_nth_weekday_of_month(static_cast<std::size_t>(index), nth);
-      return;
+      return index;
     }
     const std::int64_t lo = part == Part::Year ? 1 : 0;
     if (index < lo || index >= length(part)) {
@@ -450,7 +461,27 @@ class CronPattern {
       fail(std::string(part_name(part)) + " " + std::to_string(index + display_offset) +
            " is out of range" + (part == Part::Year ? " (1-9999)" : ""));
     }
+    return index;
+  }
+
+  void set_part(Part part, std::int64_t index, const Nth& nth) {
+    index = check_index(part, index);
+    if (part == Part::DayOfWeek) {
+      set_nth_weekday_of_month(static_cast<std::size_t>(index), nth);
+      return;
+    }
     set_bit(part, static_cast<std::size_t>(index));
+  }
+
+  /// With alternative_weekdays, a day of week range whose end is before its start wraps around
+  /// the week, as in Quartz, croner and croner-rust: SAT-SUN (7-1) is Saturday and Sunday. Returns
+  /// the end to count to, upper + 7 for a range that wraps. Standard mode does not wrap.
+  std::int64_t range_end(std::int64_t lower, std::int64_t upper, Part type) const {
+    if (type == Part::DayOfWeek && options_.alternative_weekdays && lower > upper && lower >= 0 &&
+        lower <= 6 && upper >= 0 && upper <= 6) {
+      return upper + 7;
+    }
+    return upper;
   }
 
   void validate_range(std::int64_t lower, std::int64_t upper, std::optional<std::int64_t> steps,
@@ -489,8 +520,13 @@ class CronPattern {
     const std::int64_t upper = *parse_int(rest.substr(dash + 1, slash - dash - 1)) + offset;
     const std::int64_t steps = *parse_int(rest.substr(slash + 1));
 
-    validate_range(lower, upper, steps, type, conf);
-    for (std::int64_t i = lower; i <= upper; i += steps) set_part(type, i, nth);
+    // Both ends must be in the field, also when the step never reaches the end (OCPS 1.0,
+    // Out-of-Range Values): 1-60/10 is rejected
+    const std::int64_t end = range_end(lower, upper, type);
+    validate_range(lower, end, steps, type, conf);
+    check_index(type, lower);
+    check_index(type, upper);
+    for (std::int64_t i = lower; i <= end; i += steps) set_part(type, end > upper ? i % 7 : i, nth);
   }
 
   /// Split off the nth weekday (#n) or last occurrence (L), only allowed in day-of-week
@@ -524,8 +560,9 @@ class CronPattern {
     const auto hi = parse_int(pieces[1]);
     if (!lo || !hi) fail("'" + conf + "' is not a valid range (from-to)");
     const std::int64_t lower = *lo + offset, upper = *hi + offset;
-    validate_range(lower, upper, std::nullopt, type, conf);
-    for (std::int64_t i = lower; i <= upper; ++i) set_part(type, i, nth);
+    const std::int64_t end = range_end(lower, upper, type);
+    validate_range(lower, end, std::nullopt, type, conf);
+    for (std::int64_t i = lower; i <= end; ++i) set_part(type, end > upper ? i % 7 : i, nth);
   }
 
   void handle_stepping(const std::string& conf, Part type, int offset) {
@@ -554,6 +591,21 @@ class CronPattern {
     if (!steps) fail("'" + conf + "' is not a valid step (*/step)");
     const int len = length(type);
     validate_range(0, len - 1, *steps, type, conf);
+    // There is no year 0, so a step past the last year matches no year
+    if (type == Part::Year && *steps > MAX_YEAR) {
+      fail("the step in '" + conf + "' is larger than the year field (" + std::to_string(MAX_YEAR) +
+           ")");
+    }
+
+    if (pieces[0] != "*") {
+      // A start outside the field is an error, as any out-of-range value (OCPS 1.0)
+      if (type == Part::DayOfWeek && start == 7 && !options_.alternative_weekdays) {
+        // 7/n is 7-7/n, Sunday only, as in croner-rust and croner-dotnet
+        set_part(type, 0, nth);
+        return;
+      }
+      check_index(type, start);
+    }
 
     for (std::int64_t i = start; i < len; i += *steps) {
       if (type == Part::Year && i == 0) continue;  // There is no year 0

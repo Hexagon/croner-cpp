@@ -45,6 +45,8 @@ CronOptions tz(const std::string& zone) {
 
 using Strings = std::vector<std::string>;
 
+TimePoint at(const char* iso) { return *Cron::once(iso).once_at(); }
+
 }  // namespace
 
 // --- Patterns -------------------------------------------------------------------------------
@@ -164,7 +166,8 @@ TEST("names and L must stand alone") {
   CHECK_THROWS(Cron("0 0 * * monday"));
   CHECK_THROWS(Cron("0 0 * * L"));
   CHECK_THROWS(Cron("0 0 1L * *"));
-  CHECK_THROWS(Cron("0 0 L,LW * *"));
+  CHECK_THROWS(Cron("0 0 LW5 * *"));
+  CHECK_THROWS(Cron("0 0 5LW * *"));
   CHECK_EQ(iso(Cron("0 0 L,1 * *", tz("Etc/UTC")).next_runs(2, "2024-01-15T00:00:00Z")),
            (Strings{"2024-01-31T00:00:00.000Z", "2024-02-01T00:00:00.000Z"}));
   CHECK_EQ(iso(Cron("0 0 * * friL", tz("Etc/UTC")).next_run("2024-01-01T00:00:00Z")),
@@ -354,6 +357,137 @@ TEST("day_offset shifts runs") {
   o.day_offset = -1;
   Cron job("0 0 12 1 * *", o);  // the day before the 1st
   CHECK_EQ(iso(job.next_run("2024-01-15T00:00:00Z")), std::string("2024-01-31T12:00:00.000Z"));
+}
+
+// --- Fixes from croner.js 11.1 and 11.2 -------------------------------------------------------
+
+TEST("stepped ranges must end inside the field (OCPS 1.0 Out-of-Range Values)") {
+  CHECK_THROWS(Cron("1-60/10 * * * *"));
+  CHECK_THROWS(Cron("0 1-24/2 * * *"));
+  CHECK_THROWS(Cron("0 0 * * 0-8/3"));
+  CHECK_THROWS(Cron("50-99/55 * * * *"));
+  CHECK_THROWS(Cron("0 0 25-40/20 * *"));
+  CHECK_THROWS(Cron("0 0 * 1-13/5 *"));
+  CHECK_THROWS(Cron("0 0 0 1 1 * 9999-10005/10"));
+  // Sunday as 7 in standard mode is in the field
+  CHECK_EQ(iso(Cron("0 0 * * 5-7/2", tz("Etc/UTC")).next_runs(2, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-03T00:00:00.000Z", "2025-01-05T00:00:00.000Z"}));
+}
+
+TEST("sloppy steps must start inside the field, 7/n is Sunday") {
+  CronOptions o = tz("Etc/UTC");
+  o.sloppy_ranges = true;
+  for (const char* p : {"60/5 * * * * *", "0 24/2 * * *", "0 0 32/5 * *", "0 0 1 13/2 *",
+                        "0 0 * * 8/2", "0 0 0 1 1 * 0/2", "0 0 0 1 1 * 10000/2"}) {
+    CHECK_THROWS(Cron(p, o));
+  }
+  CHECK_EQ(iso(Cron("0 0 * * 7/2", o).next_runs(2, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-05T00:00:00.000Z", "2025-01-12T00:00:00.000Z"}));
+  // A year step past the last year matches no year
+  CHECK_THROWS(Cron("0 0 0 1 1 * */10000"));
+  CHECK_EQ(iso(Cron("0 0 0 1 1 * */9999", tz("Etc/UTC")).next_run("2025-01-01T00:00:00Z")),
+           std::string("9999-01-01T00:00:00.000Z"));
+}
+
+TEST("alternative weekday ranges ending on Sunday wrap around the week") {
+  CronOptions o = tz("Etc/UTC");
+  o.alternative_weekdays = true;
+  CHECK_EQ(iso(Cron("0 0 * * SAT-SUN", o).next_runs(3, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-04T00:00:00.000Z", "2025-01-05T00:00:00.000Z",
+                    "2025-01-11T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * FRI-MON", o).next_runs(4, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-03T00:00:00.000Z", "2025-01-04T00:00:00.000Z",
+                    "2025-01-05T00:00:00.000Z", "2025-01-06T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * SAT-SUN/2", o).next_runs(2, "2025-01-01T00:00:00Z")),
+           (Strings{"2025-01-04T00:00:00.000Z", "2025-01-11T00:00:00.000Z"}));
+  // 7 is Saturday and 8 is out of range
+  CHECK_EQ(iso(Cron("0 0 * * 7", o).next_run("2025-01-01T00:00:00Z")),
+           std::string("2025-01-04T00:00:00.000Z"));
+  CHECK_THROWS(Cron("0 0 * * 8", o));
+  // Standard mode does not wrap
+  CHECK_THROWS(Cron("0 0 * * 6-1", tz("Etc/UTC")));
+}
+
+TEST("a day field whose first list item is * is unrestricted (OCPS 1.0 6.1)") {
+  CHECK_EQ(iso(Cron("0 12 *,1 * MON", tz("Etc/UTC")).next_runs(2, "2026-11-30T13:00:00Z")),
+           (Strings{"2026-12-07T12:00:00.000Z", "2026-12-14T12:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 12 1 * *,MON", tz("Etc/UTC")).next_runs(2, "2026-11-30T13:00:00Z")),
+           (Strings{"2026-12-01T12:00:00.000Z", "2027-01-01T12:00:00.000Z"}));
+  // A * later in the list leaves the field restricted, and it matches every day
+  CHECK_EQ(iso(Cron("0 12 1,* * MON", tz("Etc/UTC")).next_runs(2, "2026-11-30T13:00:00Z")),
+           (Strings{"2026-12-01T12:00:00.000Z", "2026-12-02T12:00:00.000Z"}));
+}
+
+TEST("L and LW in a day of month list") {
+  CHECK_EQ(iso(Cron("0 0 L,LW * *", tz("Etc/UTC")).next_runs(3, "2027-01-01T00:00:00Z")),
+           (Strings{"2027-01-29T00:00:00.000Z", "2027-01-31T00:00:00.000Z",
+                    "2027-02-26T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 1W,15W,LW * *", tz("Etc/UTC")).next_runs(3, "2026-11-30T00:00:00Z")),
+           (Strings{"2026-12-01T00:00:00.000Z", "2026-12-15T00:00:00.000Z",
+                    "2026-12-31T00:00:00.000Z"}));
+}
+
+TEST("previous runs find W and LW days after the other days of month") {
+  CHECK_EQ(iso(Cron("0 0 5,15W * *", tz("Etc/UTC")).previous_runs(3, "2025-02-01T00:00:00Z")),
+           (Strings{"2025-01-15T00:00:00.000Z", "2025-01-05T00:00:00.000Z",
+                    "2024-12-16T00:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 5,LW * *", tz("Etc/UTC")).previous_runs(3, "2025-02-01T00:00:00Z")),
+           (Strings{"2025-01-31T00:00:00.000Z", "2025-01-05T00:00:00.000Z",
+                    "2024-12-31T00:00:00.000Z"}));
+}
+
+TEST("day_offset moves runs by calendar days, at the same wall clock time across DST") {
+  CronOptions o = tz("Europe/Stockholm");
+  o.day_offset = -1;
+  // Before, runs moved 24 hours: 23:00 on 29 March and no run on 30 March
+  CHECK_EQ(iso(Cron("0 0 * * *", o).next_runs(4, "2025-03-27T12:00:00Z")),
+           (Strings{"2025-03-27T23:00:00.000Z", "2025-03-28T23:00:00.000Z",
+                    "2025-03-29T23:00:00.000Z", "2025-03-30T22:00:00.000Z"}));
+  CHECK_EQ(iso(Cron("0 0 * * *", o).previous_runs(2, "2025-03-31T12:00:00Z")),
+           (Strings{"2025-03-30T22:00:00.000Z", "2025-03-29T23:00:00.000Z"}));
+  // A single run moves the same way
+  CronOptions s = tz("Europe/Stockholm");
+  s.day_offset = 1;
+  CHECK_EQ(iso(Cron::once("2025-03-29T12:00:00", s).once_at()),
+           std::string("2025-03-29T11:00:00.000Z"));
+  CHECK_EQ(iso(Cron::once("2025-03-29T12:00:00", s).next_run("2025-03-01T00:00:00Z")),
+           std::string("2025-03-30T10:00:00.000Z"));
+}
+
+TEST("interval with start_at in the future runs at the first match") {
+  CronOptions o = tz("Etc/UTC");
+  o.interval = 3600s;
+  o.start_at = DateRef("2099-12-12T10:30:00Z");
+  const Cron job("0 0 12 * * *", o);
+  CHECK_EQ(iso(job.next_run()), std::string("2099-12-12T12:00:00.000Z"));
+  CHECK_EQ(iso(job.next_runs(2)),
+           (Strings{"2099-12-12T12:00:00.000Z", "2099-12-13T12:00:00.000Z"}));
+}
+
+TEST("interval with start_at in the past does not skip the next run") {
+  CronOptions o = tz("Etc/UTC");
+  o.interval = 3600s;
+  o.start_at = DateRef("2026-12-03T21:58:56Z");
+  // The search without a reference counts the runs since start_at up to now
+  Ticker t(Cron("0 0 0 * * *", o), {}, at("2026-12-03T23:58:00Z"));
+  CHECK_EQ(iso(t.next_run()), std::string("2026-12-04T00:00:00.000Z"));
+  // The runs since start_at are counted from the first match, not from start_at
+  o.interval = 7200s;
+  o.start_at = DateRef("2026-12-03T10:30:00Z");
+  Ticker u(Cron("0 0 * * * *", o), {}, at("2026-12-03T10:45:00Z"));
+  CHECK_EQ(iso(u.next_run()), std::string("2026-12-03T11:00:00.000Z"));
+  Ticker v(Cron("0 0 * * * *", o), {}, at("2026-12-03T11:30:00Z"));
+  CHECK_EQ(iso(v.next_run()), std::string("2026-12-03T13:00:00.000Z"));
+}
+
+TEST("a single run before start_at is not a previous run") {
+  CronOptions o = tz("Etc/UTC");
+  o.start_at = DateRef("2025-01-02T00:00:00Z");
+  const Cron before = Cron::once("2025-01-01T12:00:00Z", o);
+  CHECK_EQ(iso(before.next_run("2024-12-01T00:00:00Z")), std::string("null"));
+  CHECK(before.previous_runs(3, "2025-01-05T00:00:00Z").empty());
+  CHECK_EQ(iso(Cron::once("2025-01-03T12:00:00Z", o).previous_runs(3, "2025-01-05T00:00:00Z")),
+           (Strings{"2025-01-03T12:00:00.000Z"}));
 }
 
 TEST("invalid time zone throws") {
@@ -601,6 +735,29 @@ TEST("protect skips runs while busy and calls on_protect") {
   CHECK(blocked.load() >= 1);
 }
 
+TEST("is_busy and protect count overlapping runs") {
+  // Runs overlap with trigger(). The job is busy until the longer run has ended too.
+  std::atomic<bool> release{false};
+  std::atomic<int> calls{0};
+  JobOptions o;
+  o.paused = true;
+  o.protect = true;
+  Job job(
+      Cron("* * * * * *"),
+      [&] {
+        if (++calls == 1)
+          while (!release) std::this_thread::sleep_for(5ms);
+      },
+      o);
+  std::thread long_run([&] { job.trigger(); });
+  while (calls.load() < 1) std::this_thread::sleep_for(1ms);
+  job.trigger();  // a short run, which ends first
+  CHECK(job.is_busy());
+  release = true;
+  long_run.join();
+  CHECK(!job.is_busy());
+}
+
 TEST("errors are passed to on_error") {
   std::atomic<int> errors{0};
   JobOptions o;
@@ -656,8 +813,6 @@ TEST("single-run job in the past runs only with allow_past") {
 
 // --- Ticker ----------------------------------------------------------------------------------
 
-static TimePoint at(const char* iso) { return *Cron::once(iso).once_at(); }
-
 TEST("ticker is due once per run, with an injected clock") {
   Ticker t(Cron("*/10 * * * * *", tz("Etc/UTC")), {}, at("2024-01-01T00:00:01Z"));
   CHECK_EQ(iso(t.next_run()), std::string("2024-01-01T00:00:10.000Z"));
@@ -703,6 +858,29 @@ TEST("ticker keeps the interval and single runs") {
   Ticker allowed(Cron::once("2000-01-01T00:00:00Z"), o, at("2024-01-01T00:00:00Z"));
   CHECK(allowed.tick(at("2024-01-01T00:00:00Z")));
   CHECK(!allowed.next_run());
+}
+
+TEST("ticker does not make up a run skipped while paused") {
+  // The run counted from the previous run has passed when the ticker is resumed
+  Ticker t(Cron("0 * * * * *", tz("Etc/UTC")), {}, at("2025-01-01T00:00:00Z"));
+  CHECK(t.tick(at("2025-01-01T00:01:00Z")));
+  t.pause();
+  CHECK(!t.tick(at("2025-01-01T00:02:00Z")));
+  t.resume();
+  CHECK(!t.tick(at("2025-01-01T00:02:05Z")));
+  CHECK_EQ(iso(t.next_run()), std::string("2025-01-01T00:03:00.000Z"));
+  CHECK(t.tick(at("2025-01-01T00:03:00Z")));
+
+  // With an interval, the next run is counted from the skipped one
+  CronOptions o = tz("Etc/UTC");
+  o.interval = 45s;
+  Ticker u(Cron("0,45 * * * * *", o), {}, at("2025-01-01T00:00:00Z"));
+  CHECK(u.tick(at("2025-01-01T00:00:45Z")));
+  u.pause();
+  CHECK(!u.tick(at("2025-01-01T00:01:45Z")));
+  u.resume();
+  CHECK(!u.tick(at("2025-01-01T00:02:15Z")));
+  CHECK_EQ(iso(u.next_run()), std::string("2025-01-01T00:02:45.000Z"));
 }
 
 TEST("ticker searches again when the clock goes back") {

@@ -61,7 +61,9 @@ class Ticker {
       return false;
     }
     if (paused_) {
-      next_ = find_next(now_ms);
+      // The run is skipped. The next one is counted from now: the run counted from the previous
+      // run has passed, and would be due at the next tick, off-pattern.
+      next_ = find_next(now_ms, true);
       return false;
     }
     if (runs_left_) --*runs_left_;
@@ -106,9 +108,9 @@ class Ticker {
 
   static Millis to_ms(TimePoint tp) noexcept { return tp.time_since_epoch().count(); }
 
-  std::optional<Millis> find_next(Millis now) const {
+  std::optional<Millis> find_next(Millis now, bool from_now = false) const {
     if (stopped_ || (runs_left_ && *runs_left_ <= 0)) return std::nullopt;
-    std::optional<Millis> reference = previous_;
+    std::optional<Millis> reference = from_now ? std::nullopt : previous_;
     if (reference && *reference > now) reference.reset();
     return cron_.next_target(reference, now, previous_, allow_past_);
   }

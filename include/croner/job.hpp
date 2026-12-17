@@ -148,7 +148,7 @@ class Job {
   /// A job function is running
   [[nodiscard]] bool is_busy() const {
     std::lock_guard<std::mutex> lock(s_->mtx);
-    return s_->blocking;
+    return s_->running > 0;
   }
 
   /// Remaining scheduled runs, nullopt if unlimited
@@ -194,7 +194,6 @@ class Job {
     std::mutex mtx;  // guards everything below, except the workers
     std::condition_variable cv;
     bool kill = false;
-    bool blocking = false;
     bool paused = false;
     std::optional<Millis> previous_run;
     std::optional<Millis> current_run;
@@ -219,7 +218,6 @@ class Job {
       {
         std::lock_guard<std::mutex> lock(s_->mtx);
         if (called_) s_->previous_run = initiation_;
-        s_->blocking = false;
         --s_->running;
       }
       s_->idle.notify_all();
@@ -273,20 +271,39 @@ class Job {
     return s.cron.next_target(reference, now, s.current_run, s.options.allow_past);
   }
 
-  /// When to check next, and the target time: (target, wait ms)
-  static std::optional<std::pair<Millis, Millis>> compute_schedule(const State& s,
-                                                                   Millis current_time) {
-    const auto next = next_target(s, std::nullopt, current_time);
-    if (!next) return std::nullopt;
-    Millis wait = *next - current_time;
-    // If the clock has stepped backward (current run > now), search from now instead
+  /// When to check next: (deadline, wait ms). The timer wakes up after the wait, which is at
+  /// most MAX_DELAY_MS, and runs the job if the deadline has passed. `pending` is the deadline
+  /// of a timer that woke up without running the job.
+  static std::optional<std::pair<Millis, Millis>> compute_schedule(
+      const State& s, Millis current_time, const std::optional<Millis>& pending = std::nullopt) {
+    // The run counted from the previous run. If the clock has stepped backward (current run >
+    // now), search from now instead, so that target and wait agree.
     std::optional<Millis> previous = s.current_run;
     if (previous && *previous > current_time) previous.reset();
-    const auto target = next_target(s, previous, current_time);
-    if (!target) return std::nullopt;
+    std::optional<Millis> target = next_target(s, previous, current_time);
+
+    // After a skipped run, keep its replacement across capped waits. Counting the interval
+    // again from each wakeup would keep pushing the replacement into the future.
+    if (target && *target <= current_time && pending && *pending > current_time) target = pending;
+
+    // Without start_at, wait for the target while it is ahead: with an interval, the next run
+    // counted from now moves forward on each early wakeup, so a wait capped at MAX_DELAY_MS would
+    // never reach a target further away. With start_at, the next run is on the start_at grid,
+    // which a late run does not move. A target that has passed, as when paused or blocked, waits
+    // for the next run from now.
+    const std::optional<Millis> next =
+        target && !s.cron.options().start_at && *target > current_time
+            ? target
+            : next_target(s, std::nullopt, current_time);
+    if (!target || !next) return std::nullopt;
+
+    Millis wait = *next - current_time;
     if (wait > MAX_DELAY_MS) wait = MAX_DELAY_MS;
     if (wait < 0) wait = s.paused ? 1000 : 0;
-    return std::make_pair(*target, wait);
+    // A capped wakeup must respect both the next match and the minimum interval since the last
+    // run, which can end later if a start_at job ran late. Comparing with a target that has
+    // passed would run the job off-pattern.
+    return std::make_pair((std::max)(*target, *next), wait);
   }
 
   static void start(const std::shared_ptr<State>& s) {
@@ -305,7 +322,8 @@ class Job {
 
       const Millis now = Cron::now_ms();
       const bool should_run = !s->paused && now >= target;
-      const bool is_blocked = s->blocking && s->options.protect;
+      // Runs can overlap without protect, or with trigger(): the job is busy until all have ended
+      const bool is_blocked = s->running > 0 && s->options.protect;
       if (should_run && !is_blocked) {
         if (s->runs_left) --*s->runs_left;
         begin_run(*s, now);
@@ -325,7 +343,7 @@ class Job {
         if (s->kill) break;
       }
 
-      const auto plan = compute_schedule(*s, should_run ? Cron::now_ms() : now);
+      const auto plan = compute_schedule(*s, should_run ? Cron::now_ms() : now, target);
       if (!plan) break;
       target = plan->first;
       wait_ms = plan->second;
@@ -333,7 +351,6 @@ class Job {
   }
 
   static void begin_run(State& s, Millis now) {
-    s.blocking = true;
     s.current_run = now;
     ++s.running;
   }

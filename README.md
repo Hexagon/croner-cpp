@@ -98,7 +98,7 @@ Five fields are minute to day of week, six add seconds first, seven add the year
 | `a-b/n`     | Every n-th value in a range                                    | `0 8-18/2 * * *`               |
 | `L`         | Last day of the month (day of month)                           | `0 0 L * *`                    |
 | `nW`        | Weekday (Mon-Fri) nearest to day n, within the month           | `0 0 15W * *`                  |
-| `LW`        | Last weekday of the month                                      | `0 0 LW * *`                   |
+| `LW`        | Last weekday of the month (`L` and `LW` can be list items)     | `0 0 LW * *`, `0 0 1W,LW * *`  |
 | `day#n`     | n-th occurrence of a weekday in the month                      | `0 0 * * FRI#2`                |
 | `dayL`      | Last occurrence of a weekday in the month                      | `0 0 * * 5L`                   |
 | `+`         | Day of month **and** day of week must both match               | `0 0 1-7 * +MON`               |
@@ -225,7 +225,7 @@ All options are optional.
 | `alternative_weekdays` | `bool`                     | `false`    | Quartz weekday numbering, 1 = Sunday ... 7 = Saturday           |
 | `sloppy_ranges`        | `bool`                     | `false`    | Accept non-standard steps like `/10` and `5/5`                  |
 | `fixed_time_rule`      | `croner::FixedTimeRule`    | `SingleValue` | Which jobs are fixed-time jobs, see [DST](#dst)              |
-| `day_offset`           | `int`                      | `0`        | Shift every run by a number of days                             |
+| `day_offset`           | `int`                      | `0`        | Move every run this many calendar days, same wall clock time    |
 | `start_at`             | `std::optional<DateRef>`   |            | First allowed run, inclusive                                    |
 | `stop_at`              | `std::optional<DateRef>`   |            | Runs must be before this, exclusive                             |
 | `interval`             | `std::chrono::seconds`     | `0s`       | Minimum time between runs                                       |
