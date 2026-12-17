@@ -199,8 +199,31 @@ const inHostGap = (ref: string) => {
 // Known divergence (croner.js bug, Hexagon/croner#515): with sloppyRanges, croner.js accepts a step
 // whose start is outside the field (60/5, 8/2) and leaves it out, and never runs 7/n in day of
 // week. Croner for C++ rejects such a start (OCPS 1.0) and reads 7/n as Sunday.
-const sloppyStart = (c: string[], js: string, cpp: string) =>
-  c[5] === "1" && /(^|[\s,])\d+\/\d/.test(c[0]) && (cpp === "ERR" || js === "-");
+// Only the items that cause it count: a start outside its field where C++ throws, or 7/n in day of
+// week where croner.js finds no runs. A year step past 9999 is the same case.
+const sloppyStart = (c: string[], js: string, cpp: string) => {
+  if (c[5] !== "1") return false;
+  const fields = c[0].trim().split(/\s+/);
+  if (fields.length < 5 || fields.length > 7) return false;
+  const kinds = ["sec", "min", "hour", "dom", "month", "dow", "year"].slice(fields.length === 5 ? 1 : 0);
+  const range: Record<string, [number, number]> = {
+    sec: [0, 59], min: [0, 59], hour: [0, 23], dom: [1, 31], month: [1, 12], dow: [0, 7], year: [1, 9999],
+  };
+  let outside = false, sunday = false;
+  fields.forEach((field, f) => {
+    const kind = kinds[f];
+    for (const item of field.split(",")) {
+      const m = /^\+?(\d+|\*)?\/(\d+)/.exec(item);
+      if (!m) continue;
+      if (kind === "year" && +m[2] > 9999) outside = true;
+      if (m[1] === undefined || m[1] === "*") continue;
+      const n = +m[1];
+      if (n < range[kind][0] || n > range[kind][1]) outside = true;
+      else if (kind === "dow" && n === 7 && c[4] !== "1") sunday = true;
+    }
+  });
+  return (outside && cpp === "ERR") || (sunday && js === "-");
+};
 let failures = 0, errors = 0, empty = 0, known = 0;
 for (let i = 0; i < list.length; i++) {
   const js = runJs(list[i]);

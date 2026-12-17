@@ -62,10 +62,10 @@ struct CronOptions {
   bool sloppy_ranges = false;
   /// Which jobs are fixed-time jobs in DST handling
   FixedTimeRule fixed_time_rule = FixedTimeRule::SingleValue;
-  /// Shift every run by a number of days
+  /// Shift every run by a number of calendar days, keeping its wall clock time
   int day_offset = 0;
-  /// First allowed run, inclusive (with an interval: the first run, and the interval is counted
-  /// from it)
+  /// First allowed run, inclusive (with an interval: the first match from here on is the first
+  /// run, and the interval is counted from it)
   std::optional<DateRef> start_at;
   /// Runs must be before this, exclusive
   std::optional<DateRef> stop_at;
