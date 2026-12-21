@@ -114,10 +114,13 @@ class Cron {
   }
 
   /// The next run after `after` (default now). With an interval, `after` counts as a previous
-  /// run.
+  /// run, unless start_at is set: then the runs are on the grid counted from start_at, and the
+  /// interval counts from the last of them at or before `after`.
   [[nodiscard]] std::optional<TimePoint> next_run(
       const std::optional<DateRef>& after = std::nullopt) const {
-    return to_time_point(next_target(ref_ms(after), now_ms(), std::nullopt, false));
+    const auto reference = ref_ms(after);
+    return to_time_point(
+        next_target(reference, now_ms(), std::nullopt, false, reference.has_value()));
   }
 
   /// The next n runs after `after` (default now)
@@ -145,7 +148,7 @@ class Cron {
       const std::optional<DateRef>& after = std::nullopt) const {
     const detail::Millis now = now_ms();
     const auto reference = ref_ms(after);
-    const auto next = next_target(reference, now, std::nullopt, false);
+    const auto next = next_target(reference, now, std::nullopt, false, reference.has_value());
     if (!next) return std::nullopt;
     return std::chrono::milliseconds{*next - (reference ? *reference : now)};
   }
@@ -296,10 +299,12 @@ class Cron {
   /// The next run after `reference`, or after `now` if there is no reference.
   /// `last_run` is the last run of a job using this schedule, and `allow_past` lets a single run
   /// in the past be returned (both for Job). The reference, start_at and stop_at are compared
-  /// with the time the job runs, day_offset included.
+  /// with the time the job runs, day_offset included. `from_start` says that `reference` is a
+  /// start date given by the caller, not a previous run.
   std::optional<Millis> next_target(const std::optional<Millis>& reference, Millis now,
-                                    const std::optional<Millis>& last_run, bool allow_past) const {
-    return next_(reference, now, last_run, allow_past);
+                                    const std::optional<Millis>& last_run, bool allow_past,
+                                    bool from_start = false) const {
+    return next_(reference, now, last_run, allow_past, from_start);
   }
 
   std::optional<Millis> previous_target(const std::optional<Millis>& reference, Millis now) const {
@@ -310,18 +315,22 @@ class Cron {
                                         int direction) const {
     std::vector<TimePoint> out;
     const Millis now = now_ms();
+    // Only the given start date is a start date, the runs after it are previous runs
+    bool from_start = current.has_value();
     while (n-- > 0) {
-      const auto run = direction == 1 ? next_target(current, now, std::nullopt, false)
+      const auto run = direction == 1 ? next_target(current, now, std::nullopt, false, from_start)
                                       : previous_target(current, now);
       if (!run) break;
       out.push_back(*to_time_point(run));
       current = run;
+      from_start = false;
     }
     return out;
   }
 
   std::optional<Millis> next_(std::optional<Millis> previous_run, Millis now,
-                              const std::optional<Millis>& last_run, bool allow_past) const {
+                              const std::optional<Millis>& last_run, bool allow_past,
+                              bool from_start) const {
     const auto& start_at = d_->start_at;
     const auto& stop_at = d_->stop_at;
     const bool is_enumerating = previous_run.has_value();
@@ -333,6 +342,26 @@ class Cron {
     if (!previous_run && start_at && d_->search.interval) {
       previous_run = calculate_previous_run(*start_at, now);
       has_previous_run = previous_run.has_value();
+    } else if (from_start && previous_run && start_at && d_->search.interval && !d_->once) {
+      // A start date is not a run: with start_at, the runs sit on the grid counted from
+      // start_at, so count the interval from the last of them at or before the start date, as
+      // the scheduler does
+      if (*previous_run >= *start_at) {
+        if (const auto run = calculate_previous_run(*start_at, *previous_run)) {
+          previous_run = run;
+          has_previous_run = true;
+        } else {
+          // The first run is still ahead, so the interval does not delay it
+          has_previous_run = false;
+        }
+      }
+    } else if (!previous_run && d_->search.interval && last_run && !d_->once) {
+      // Without a start date, the interval counts from the last run, as the scheduler does. If
+      // the run after it has passed, as when paused, the scheduler counts from now instead.
+      if (*last_run <= now) {
+        const auto from_last_run = find_occurrence(*last_run, 1, true);
+        if (from_last_run && from_last_run->get_time() > now) previous_run = last_run;
+      }
     }
 
     // Search from the exact reference instant
@@ -522,24 +551,29 @@ class Cron {
 class RunRange {
  public:
   RunRange(Cron cron, const std::optional<DateRef>& after)
-      : cron_(std::move(cron)), cursor_(cron_.ref_ms(after)), now_(Cron::now_ms()) {}
+      : cron_(std::move(cron)),
+        cursor_(cron_.ref_ms(after)),
+        now_(Cron::now_ms()),
+        cursor_is_start_(cursor_.has_value()) {}
 
   /// The next run, nullopt when there are no more
   std::optional<TimePoint> next() {
     if (done_) return std::nullopt;
-    const auto next_date = cron_.next_target(cursor_, now_, std::nullopt, false);
+    const auto next_date = cron_.next_target(cursor_, now_, std::nullopt, false, cursor_is_start_);
     if (!next_date) {
       done_ = true;
       return std::nullopt;
     }
     cursor_ = next_date;
+    cursor_is_start_ = false;
     return Cron::to_time_point(next_date);
   }
 
   /// The next run without advancing
   [[nodiscard]] std::optional<TimePoint> peek() const {
     if (done_) return std::nullopt;
-    return Cron::to_time_point(cron_.next_target(cursor_, now_, std::nullopt, false));
+    return Cron::to_time_point(
+        cron_.next_target(cursor_, now_, std::nullopt, false, cursor_is_start_));
   }
 
   class iterator {
@@ -577,6 +611,7 @@ class RunRange {
   Cron cron_;
   std::optional<detail::Millis> cursor_;
   detail::Millis now_;
+  bool cursor_is_start_;
   bool done_ = false;
 };
 

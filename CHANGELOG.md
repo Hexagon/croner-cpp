@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- With `interval` and `start_at`, `next_run()`, `next_runs()`, `time_to_next()` and `runs()` from a
+  given date counted the interval from that date, and could give times the job never runs at: with
+  runs at 01:00, 03:00 and 05:00, `next_run()` from 02:00 gave 04:00. They now count from the last
+  run on the `start_at` grid at or before the date, as `Job` and `Ticker` do, and give 03:00.
+  Without `start_at` nothing changes (croner.js #527, #534). The differential test lists these
+  cases as a known divergence while the croner.js it compares with lacks the fix.
+- With `interval` and no `start_at`, `Job::next_run()` counted the interval from now instead of from
+  the last run, so on a running job it gave a later time than the job runs at: with a 5 second
+  interval and a run at 12:00:00, it gave 12:00:07 at 12:00:02 while the job ran at 12:00:05. It now
+  counts from the last run, as the scheduler does. Once that run has passed, as when paused, it
+  counts from now (croner.js #542).
+
 ## 0.4.0
 
 In step with croner.js 11.2.0 (unreleased, `11.2.0-dev.3`). The differential test now compares
