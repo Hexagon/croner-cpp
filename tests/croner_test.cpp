@@ -480,6 +480,44 @@ TEST("interval with start_at in the past does not skip the next run") {
   CHECK_EQ(iso(v.next_run()), std::string("2026-12-03T13:00:00.000Z"));
 }
 
+TEST("next runs from a date after start_at stay on the start_at grid") {
+  // croner #527, #534: the job runs at 01:00, 03:00, 05:00 and so on Stockholm time, so searching
+  // from 02:00 gives 03:00, not 02:00 plus the interval
+  CronOptions o = tz("Europe/Stockholm");
+  o.interval = 7200s;
+  o.start_at = DateRef("2026-06-01T01:00:00");
+  const Cron job("0 * * * *", o);
+  CHECK_EQ(iso(job.next_runs(3, DateRef("2026-06-01T00:00:00Z"))),
+           (Strings{"2026-06-01T01:00:00.000Z", "2026-06-01T03:00:00.000Z",
+                    "2026-06-01T05:00:00.000Z"}));
+  CHECK_EQ(iso(job.next_run(DateRef("2026-06-01T00:00:00Z"))),
+           std::string("2026-06-01T01:00:00.000Z"));
+  CHECK_EQ(job.time_to_next(DateRef("2026-06-01T00:00:00Z"))->count(), 3600000);
+  auto runs = job.runs(DateRef("2026-06-01T00:00:00Z"));
+  CHECK_EQ(iso(runs.next()), std::string("2026-06-01T01:00:00.000Z"));
+  CHECK_EQ(iso(runs.next()), std::string("2026-06-01T03:00:00.000Z"));
+  // Searching from before start_at gives the same grid
+  CHECK_EQ(iso(job.next_runs(3, DateRef("2026-05-31T20:00:00Z"))),
+           (Strings{"2026-05-31T23:00:00.000Z", "2026-06-01T01:00:00.000Z",
+                    "2026-06-01T03:00:00.000Z"}));
+}
+
+TEST("job next_run counts the interval from the last run") {
+  // croner #542: without start_at, the next run is an interval after the last run, as the
+  // scheduler runs it, not an interval after now
+  CronOptions o;
+  o.interval = 5s;
+  JobOptions jo;
+  jo.paused = true;
+  Job job(Cron("* * * * * *", o), [] {}, jo);
+  job.trigger();
+  const auto last = job.current_run();
+  const auto first = job.next_run();
+  CHECK(first.has_value() && *first - *last > 4s && *first - *last <= 5s);
+  std::this_thread::sleep_for(1200ms);
+  CHECK_EQ(iso(job.next_run()), iso(first));
+}
+
 TEST("a single run before start_at is not a previous run") {
   CronOptions o = tz("Etc/UTC");
   o.start_at = DateRef("2025-01-02T00:00:00Z");

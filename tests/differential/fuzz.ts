@@ -224,6 +224,14 @@ const sloppyStart = (c: string[], js: string, cpp: string) => {
   });
   return (outside && cpp === "ERR") || (sunday && js === "-");
 };
+// Known divergence (fixed in croner.js by Hexagon/croner#534, not in all versions): with interval
+// and startAt, nextRuns() from a date counted the interval from that date instead of from the last
+// run on the startAt grid. Only counted when the croner.js under test still has the bug.
+const jsLacks534 = (() => {
+  const job = new Cron("0 * * * *", { interval: 7200, startAt: "2026-06-01T01:00:00Z", timezone: "Etc/UTC" });
+  return job.nextRun(new Date("2026-06-01T02:00:00Z"))?.toISOString() !== "2026-06-01T03:00:00.000Z";
+})();
+const startAtGrid = (c: string[]) => jsLacks534 && c[6] !== "0" && c[7] !== "" && c[12] === "n";
 let failures = 0, errors = 0, empty = 0, known = 0;
 for (let i = 0; i < list.length; i++) {
   const js = runJs(list[i]);
@@ -232,7 +240,7 @@ for (let i = 0; i < list.length; i++) {
   if (
     js !== cpp[i] &&
     ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])) ||
-      inHostGap(list[i][11]) || sloppyStart(list[i], js, cpp[i]))
+      inHostGap(list[i][11]) || sloppyStart(list[i], js, cpp[i]) || startAtGrid(list[i]))
   ) {
     known++;
   } else if (js !== cpp[i]) {
