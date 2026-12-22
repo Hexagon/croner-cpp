@@ -195,6 +195,7 @@ class Cron {
     std::optional<Millis> start_at;
     std::optional<Millis> stop_at;
     Millis start_at_rounding_ms = 0;
+    Millis stop_at_rounding_ms = 0;
     // The last run found between start_at and now with an interval, see calculate_previous_run.
     // A cache only: the runs since start_at are the same on every call.
     mutable std::mutex last_interval_run_mtx;
@@ -224,7 +225,11 @@ class Cron {
       d->start_at = to_whole_second(raw);
       d->start_at_rounding_ms = *d->start_at - raw;
     }
-    if (o.stop_at) d->stop_at = to_whole_second(to_cron_date(*d, *o.stop_at).get_time());
+    if (o.stop_at) {
+      const Millis raw = to_cron_date(*d, *o.stop_at).get_time();
+      d->stop_at = to_whole_second(raw);
+      d->stop_at_rounding_ms = *d->stop_at - raw;
+    }
     return d;
   }
 
@@ -294,6 +299,12 @@ class Cron {
   /// compared with start_at as given, before it was rounded up to a whole second.
   bool is_before_start_at(Millis once) const {
     return d_->start_at && once < *d_->start_at - d_->start_at_rounding_ms;
+  }
+
+  /// Whether a single run is at or after stop_at, compared with stop_at as given, before it was
+  /// rounded up to a whole second.
+  bool is_at_or_after_stop_at(Millis once) const {
+    return d_->stop_at && once >= *d_->stop_at - d_->stop_at_rounding_ms;
   }
 
   /// The next run after `reference`, or after `now` if there is no reference.
@@ -368,8 +379,9 @@ class Cron {
     Millis reference_ms = previous_run ? *previous_run : now;
 
     // Never search from before start_at. A run before start_at does not count, so the interval
-    // does not delay the first run.
-    if (start_at && reference_ms < *start_at) {
+    // does not delay the first run. Only pattern searches need the rounded start_at: a single run
+    // can be earlier in that same second, so moving the reference back would return it again.
+    if (start_at && !d_->once && reference_ms < *start_at) {
       reference_ms = *start_at - 1000;
       has_previous_run = false;
     }
@@ -377,7 +389,8 @@ class Cron {
     std::optional<Millis> next_run;
     if (const auto once = once_run()) {
       const Millis past_ms = reference_ms - *once;
-      if (is_before_start_at(*once) || (last_run && *once <= *last_run) ||
+      if (is_before_start_at(*once) || is_at_or_after_stop_at(*once) ||
+          (last_run && *once <= *last_run) ||
           (is_enumerating ? past_ms >= 0 : (past_ms > 1000 && !allow_past))) {
         return std::nullopt;
       }
@@ -395,7 +408,9 @@ class Cron {
 
     // A single run before start_at never runs, see next_
     if (const auto once = once_run()) {
-      if (!is_before_start_at(*once) && *once < reference_ms) return once;
+      if (!is_before_start_at(*once) && !is_at_or_after_stop_at(*once) && *once < reference_ms) {
+        return once;
+      }
       return std::nullopt;
     }
 

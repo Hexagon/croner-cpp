@@ -528,6 +528,51 @@ TEST("a single run before start_at is not a previous run") {
            (Strings{"2025-01-03T12:00:00.000Z"}));
 }
 
+TEST("a single run in the same second as start_at is returned only once") {
+  CronOptions o = tz("Etc/UTC");
+  o.start_at = DateRef("2026-06-10T12:00:00.300Z");
+  for (const char* date : {"2026-06-10T12:00:00.300Z", "2026-06-10T12:00:00.700Z"}) {
+    const Cron once = Cron::once(date, o);
+    const TimePoint run = at(date);
+    const TimePoint before = run - 1ms;
+    const TimePoint after = run + 1ms;
+    CHECK_EQ(once.time_to_next(before)->count(), std::int64_t(1));
+    CHECK(!once.next_run(run));
+    CHECK(!once.time_to_next(after));
+    CHECK_EQ(iso(once.next_runs(3, before)), (Strings{date}));
+    CHECK_EQ(iso(once.previous_runs(3, after)), (Strings{date}));
+    auto range = once.runs(before);
+    auto it = range.begin();
+    CHECK(it != range.end());
+    CHECK_EQ(croner::to_iso_string(*it), std::string(date));
+    ++it;
+    CHECK(it == range.end());
+  }
+}
+
+TEST("a single run in the same second as stop_at runs only before stop_at") {
+  const char* reference = "2026-06-10T00:00:00Z";
+  const char* after = "2026-06-11T00:00:00Z";
+  CronOptions utc = tz("Etc/UTC");
+  CronOptions plus1;
+  plus1.zone = croner::fixed_offset_zone(std::chrono::minutes(60));
+  for (CronOptions o : {utc, plus1}) {
+    for (const DateRef& stop :
+         {DateRef("2026-06-10T12:00:00.300Z"), DateRef(at("2026-06-10T12:00:00.300Z"))}) {
+      o.stop_at = stop;
+      const Cron before = Cron::once("2026-06-10T12:00:00.299Z", o);
+      CHECK_EQ(iso(before.next_run(reference)), std::string("2026-06-10T12:00:00.299Z"));
+      CHECK_EQ(before.previous_runs(1, after).size(), std::size_t(1));
+      for (const char* date : {"2026-06-10T12:00:00.300Z", "2026-06-10T12:00:00.700Z"}) {
+        const Cron stopped = Cron::once(date, o);
+        CHECK(!stopped.next_run(reference));
+        CHECK(stopped.previous_runs(1, after).empty());
+        CHECK(stopped.next_runs(3, reference).empty());
+      }
+    }
+  }
+}
+
 TEST("invalid time zone throws") {
   CHECK_THROWS(croner::locate_zone("Europe/Nowhere"));
   CHECK_THROWS(croner::locate_zone("../../etc/passwd"));
