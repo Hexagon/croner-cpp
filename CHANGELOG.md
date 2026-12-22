@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.4.1
+
+Fixes from croner.js 11.2.1-dev: `interval` with and without `start_at`, and single runs in the same second as
+`start_at` or `stop_at`.
+
 ### Fixed
 
 - With `interval` and `start_at`, `next_run()`, `next_runs()`, `time_to_next()` and `runs()` from a
