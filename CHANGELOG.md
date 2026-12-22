@@ -15,6 +15,14 @@
   interval and a run at 12:00:00, it gave 12:00:07 at 12:00:02 while the job ran at 12:00:05. It now
   counts from the last run, as the scheduler does. Once that run has passed, as when paused, it
   counts from now (croner.js #542).
+- A single run in the same second as a fractional `start_at` could be returned repeatedly by
+  `next_runs()` and `runs()`: with `start_at` at 12:00:00.300, a run at 12:00:00.700 was listed three
+  times by `next_runs(3, ...)`. `next_run()` and `time_to_next()` now also return no run for a date at
+  or after it (croner.js #547).
+- A single run later in the same second as `stop_at` still ran, although `stop_at` is exclusive: with
+  `stop_at` at 12:00:00.300, a run at 12:00:00.700 was returned by `next_run()` and `previous_runs()`
+  and ran. A single run is now compared with `stop_at` as given, as it already is with `start_at`
+  (croner.js #541).
 
 ## 0.4.0
 
