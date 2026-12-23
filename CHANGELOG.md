@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- With `interval` and `start_at`, `previous_run()` and `previous_runs()` counted the interval back
+  from the given date and returned times the job never ran at: with runs at 01:00, 03:00, 05:00 and
+  07:00, they gave 06:00, 04:00 and 02:00 from 08:30, and left out 07:00 from 07:30. They now
+  return the runs counted from `start_at`, as `next_run()`, `Job` and `Ticker` do (croner.js #550).
+  Without `start_at` nothing changes. The differential test now compares with croner.js
+  11.2.1-dev.3, which has the fix.
+
 ## 0.4.2
 
 Fixes `Job::trigger()` with `interval` (croner.js 11.2.1-dev.3).

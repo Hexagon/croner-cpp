@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -132,15 +133,20 @@ class Cron {
   /// The last run before `before` (default now)
   [[nodiscard]] std::optional<TimePoint> previous_run(
       const std::optional<DateRef>& before = std::nullopt) const {
-    const auto runs = enumerate_runs(1, ref_ms(before), -1);
+    const auto runs = previous_runs(1, before);
     if (runs.empty()) return std::nullopt;
     return runs.front();
   }
 
-  /// The last n runs before `before` (default now), most recent first
+  /// The last n runs before `before` (default now), most recent first. With an interval and
+  /// start_at, the runs are counted from start_at, as the scheduler does.
   [[nodiscard]] std::vector<TimePoint> previous_runs(
       std::size_t n, const std::optional<DateRef>& before = std::nullopt) const {
-    return enumerate_runs(n, ref_ms(before), -1);
+    const auto reference = ref_ms(before);
+    if (d_->start_at && d_->search.interval && !d_->once) {
+      return previous_interval_runs(n, reference ? *reference : now_ms(), *d_->start_at);
+    }
+    return enumerate_runs(n, reference, -1);
   }
 
   /// Time from `after` (default now) until the next run
@@ -520,6 +526,41 @@ class Cron {
     const bool same_day = gl.year == local.year && gl.month == local.month && gl.day == local.day;
     if (same_day && is_ahead(gap_end)) return gap_end;
     return std::nullopt;
+  }
+
+  /// The last n runs before `end_ms` with start_at and an interval, most recent first. Which
+  /// times those are depends on the runs before them, so walk forward from start_at, as the
+  /// scheduler does, rather than back from `end_ms` (as croner JS #550). The walk starts from the
+  /// last run at or before end_ms - n * interval, and further back if that gives fewer than n runs.
+  std::vector<TimePoint> previous_interval_runs(std::size_t n, Millis end_ms,
+                                                Millis start_at) const {
+    std::vector<TimePoint> out;
+    if (n == 0) return out;
+    if (d_->stop_at && end_ms > *d_->stop_at) end_ms = *d_->stop_at;
+    const auto first_date = find_occurrence(start_at - 1000, 1, false);
+    if (!first_date || first_date->get_time() >= end_ms) return out;
+    const Millis first = first_date->get_time();
+    // Runs are at least one interval apart, so n runs take at least this long
+    Millis span = d_->search.interval * 1000;
+    span = n > static_cast<std::size_t>((end_ms - first) / span) ? end_ms - first
+                                                                 : span * static_cast<Millis>(n);
+    while (true) {
+      std::optional<Millis> run;
+      if (end_ms - first > span) run = calculate_previous_run(start_at, end_ms - span);
+      if (!run) run = first;
+      std::deque<Millis> runs;
+      while (run && *run < end_ms) {
+        runs.push_back(*run);
+        if (runs.size() > n) runs.pop_front();
+        const auto next = find_occurrence(*run, 1, true);
+        run = next ? std::optional<Millis>(next->get_time()) : std::nullopt;
+      }
+      if (runs.size() == n || runs.front() == first || span >= end_ms - first) {
+        for (auto it = runs.rbegin(); it != runs.rend(); ++it) out.push_back(*to_time_point(*it));
+        return out;
+      }
+      span = span > (end_ms - first) / 2 ? end_ms - first : span * 2;
+    }
   }
 
   /// With start_at and an interval and no previous run: the last run there would have been

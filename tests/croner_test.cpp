@@ -2,8 +2,10 @@
 // implementations.
 #include <croner/croner.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -340,6 +342,56 @@ TEST("interval") {
   CHECK_EQ(iso(job.next_runs(3, "2024-01-01T00:00:00Z")),
            (Strings{"2024-01-01T00:01:30.000Z", "2024-01-01T00:03:00.000Z",
                     "2024-01-01T00:04:30.000Z"}));
+}
+
+TEST("previous_runs with interval and start_at count from start_at") {
+  // The runs are at 01:00, 03:00, 05:00 and 07:00, not two hours back from the reference
+  // (croner.js #550)
+  CronOptions o = tz("Etc/UTC");
+  o.interval = 7200s;
+  o.start_at = DateRef("2026-01-01T01:00:00Z");
+  Cron job("0 * * * *", o);
+  const Strings expected{"2026-01-01T07:00:00.000Z", "2026-01-01T05:00:00.000Z",
+                         "2026-01-01T03:00:00.000Z"};
+  CHECK_EQ(iso(job.previous_runs(3, "2026-01-01T08:30:00Z")), expected);
+  CHECK_EQ(iso(job.previous_runs(3, "2026-01-01T07:30:00Z")), expected);
+  CHECK_EQ(iso(job.previous_run("2026-01-01T07:00:00.500Z")),
+           std::string("2026-01-01T07:00:00.000Z"));
+  CHECK_EQ(iso(job.previous_run("2026-01-01T07:00:00Z")), std::string("2026-01-01T05:00:00.000Z"));
+  CHECK_EQ(iso(job.previous_runs(5, "2026-01-01T04:00:00Z")),
+           (Strings{"2026-01-01T03:00:00.000Z", "2026-01-01T01:00:00.000Z"}));
+  CHECK(job.previous_runs(3, "2026-01-01T01:00:00Z").empty());
+  CHECK(job.previous_runs(0, "2026-01-01T08:30:00Z").empty());
+  o.stop_at = DateRef("2026-01-01T05:00:00Z");
+  CHECK_EQ(iso(Cron("0 * * * *", o).previous_runs(3, "2026-01-01T08:30:00Z")),
+           (Strings{"2026-01-01T03:00:00.000Z", "2026-01-01T01:00:00.000Z"}));
+}
+
+TEST("previous_runs with interval are the runs enumerated from start_at") {
+  // Across DST changes, and after next_run() has cached a later run
+  const struct {
+    const char* pattern;
+    std::chrono::seconds interval;
+    const char* zone;
+  } cases[] = {{"*/5 * * * *", 420s, "Europe/Stockholm"},
+               {"0 0 */2 * * *", 10801s, "America/New_York"},
+               {"30 9-17 * * 1-5", 5400s, "Australia/Lord_Howe"},
+               {"0 0 1,15 * *", 90000s, "Etc/UTC"}};
+  for (const auto& c : cases) {
+    CronOptions o = tz(c.zone);
+    o.interval = c.interval;
+    o.start_at = DateRef("2026-02-20T00:00:00Z");
+    Strings all;
+    for (const auto& run : iso(Cron(c.pattern, o).next_runs(100000, "2026-02-19T23:59:59Z"))) {
+      if (run < "2026-04-20T00:00:00.000Z") all.insert(all.begin(), run);
+    }
+    Cron job(c.pattern, o);
+    CHECK(job.next_run("2026-04-20T00:00:00Z").has_value());
+    CHECK_EQ(iso(job.previous_runs(25, "2026-04-20T00:00:00Z")),
+             Strings(all.begin(), all.begin() + std::min<std::ptrdiff_t>(
+                                                    25, static_cast<std::ptrdiff_t>(all.size()))));
+    CHECK_EQ(iso(Cron(c.pattern, o).previous_runs(all.size() + 5, "2026-04-20T00:00:00Z")), all);
+  }
 }
 
 TEST("fixed UTC offset") {
