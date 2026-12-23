@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- With `interval`, a run started by `Job::trigger()` did not delay a scheduled run that was less
+  than 30 seconds away, so the two could be closer than the interval: with a 10 second interval and
+  a `trigger()` 7 seconds after a run, the next run came 3 seconds later, while `next_run()` said
+  10. The interval now counts from the manual run right away, as it already did for a run further
+  away (croner.js #551).
+
 ## 0.4.1
 
 Fixes from croner.js 11.2.1-dev: `interval` with and without `start_at`, and single runs in the same second as
