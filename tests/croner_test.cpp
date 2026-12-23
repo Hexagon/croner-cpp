@@ -518,6 +518,38 @@ TEST("job next_run counts the interval from the last run") {
   CHECK_EQ(iso(job.next_run()), iso(first));
 }
 
+TEST("the interval counts from a manual trigger") {
+  // croner #551: a run by trigger() moves a waiting run that would come less than the interval
+  // after it, also when that run is less than the 30 second cap away
+  CronOptions o;
+  o.interval = 3s;
+  std::mutex mtx;
+  std::vector<croner::Clock::time_point> runs;
+  const auto count = [&] {
+    std::lock_guard<std::mutex> lock(mtx);
+    return runs.size();
+  };
+  Job job(Cron("* * * * * *", o), [&] {
+    std::lock_guard<std::mutex> lock(mtx);
+    runs.push_back(croner::Clock::now());
+  });
+  for (int i = 0; i < 300 && count() < 1; ++i) std::this_thread::sleep_for(10ms);
+  // Just after the second, so the run counted from the first run would be about 1.9 s away,
+  // and the one counted from the manual run about 2.9 s (the interval counts in whole seconds)
+  std::this_thread::sleep_for(1100ms);
+  job.trigger();
+  const auto next = job.next_run();
+  for (int i = 0; i < 600 && count() < 3; ++i) std::this_thread::sleep_for(10ms);
+  job.stop();
+  job.join();
+  std::lock_guard<std::mutex> lock(mtx);
+  CHECK_EQ(runs.size(), std::size_t{3});
+  if (runs.size() == 3) {
+    CHECK(runs[2] - runs[1] >= 2500ms);
+    CHECK(next.has_value() && *next - runs[1] > 2s && *next - runs[1] <= 3s);
+  }
+}
+
 TEST("a single run before start_at is not a previous run") {
   CronOptions o = tz("Etc/UTC");
   o.start_at = DateRef("2025-01-02T00:00:00Z");

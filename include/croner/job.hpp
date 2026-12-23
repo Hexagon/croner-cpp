@@ -122,10 +122,15 @@ class Job {
   /// set. Doesn't count towards max_runs.
   void trigger() {
     const detail::Millis now = Cron::now_ms();
+    bool reschedule = false;
     {
       std::lock_guard<std::mutex> lock(s_->mtx);
       begin_run(*s_, now);
+      // The interval counts from this run too, so move a waiting run that would come too early
+      reschedule = s_->cron.options().interval.count() > 0 && s_->scheduler.joinable();
+      if (reschedule) s_->reschedule = true;
     }
+    if (reschedule) s_->cv.notify_all();
     run_job(Run(s_, now));
   }
 
@@ -195,6 +200,7 @@ class Job {
     std::condition_variable cv;
     bool kill = false;
     bool paused = false;
+    bool reschedule = false;  // a run by trigger() moved the next run
     std::optional<Millis> previous_run;
     std::optional<Millis> current_run;
     std::optional<std::int64_t> runs_left;
@@ -317,8 +323,16 @@ class Job {
     std::unique_lock<std::mutex> lock(s->mtx);
     for (;;) {
       const auto deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
-      s->cv.wait_until(lock, deadline, [&] { return s->kill; });
+      s->cv.wait_until(lock, deadline, [&] { return s->kill || s->reschedule; });
       if (s->kill) break;
+      if (s->reschedule) {
+        s->reschedule = false;
+        const auto plan = compute_schedule(*s, Cron::now_ms());
+        if (!plan) break;
+        target = plan->first;
+        wait_ms = plan->second;
+        continue;
+      }
 
       const Millis now = Cron::now_ms();
       const bool should_run = !s->paused && now >= target;
