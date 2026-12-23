@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.2
+
+Fixes `Job::trigger()` with `interval` (croner.js 11.2.1-dev.3).
+
 ### Fixed
 
 - With `interval`, a run started by `Job::trigger()` did not delay a scheduled run that was less
