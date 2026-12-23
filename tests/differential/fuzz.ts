@@ -182,10 +182,17 @@ const cpp = res.stdout.toString().trimEnd().split("\n");
 // runs in years 1-99 (allowed in the year field by OCPS). Croner for C++ handles them.
 const earlyYears = (runs: string) =>
   runs !== "-" && runs !== "ERR" && runs.split(",").every((r) => /^00\d\d-/.test(r));
-// Known divergence: before 1900 the time zone databases differ (Node.js ships ICU's tzdata with
-// historic local mean times, while many systems link zones like Europe/Stockholm to another zone)
-const before1900 = (runs: string) =>
-  runs !== "-" && runs !== "ERR" && runs.split(",").every((r) => /^(0\d\d\d|1[0-8]\d\d)-/.test(r));
+// Known divergence: before 1900 the time zone databases differ. ICU, which Node.js ships, links
+// zones like Europe/Stockholm to another zone (Europe/Berlin, local mean time +00:53:28), while the
+// system zoneinfo keeps their own local mean time (+01:12:12). Runs from 1900 on must still match,
+// also in a list that reaches back before 1900.
+const pre1900 = (run: string) => /^(0\d\d\d|1[0-8]\d\d)-/.test(run);
+const before1900 = (runs: string) => runs !== "-" && runs !== "ERR" && runs.split(",").every(pre1900);
+const differOnlyBefore1900 = (js: string, cpp: string) => {
+  if (js === "-" || js === "ERR" || cpp === "-" || cpp === "ERR") return false;
+  const a = js.split(","), b = cpp.split(",");
+  return a.length === b.length && a.every((run, i) => run === b[i] || (pre1900(run) && pre1900(b[i])));
+};
 // Known divergence (croner.js bug): croner.js reads a reference without Z or an offset through
 // the host's time zone, so a wall clock time that the host skips (a DST gap in the host's zone,
 // not the job's) moves. E.g. with TZ=Europe/Stockholm, "2000-03-26T02:29:10" in
@@ -239,7 +246,7 @@ for (let i = 0; i < list.length; i++) {
   if (js === "-") empty++;
   if (
     js !== cpp[i] &&
-    ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])) ||
+    ((js === "-" && earlyYears(cpp[i])) || (before1900(js) && before1900(cpp[i])) || differOnlyBefore1900(js, cpp[i]) ||
       inHostGap(list[i][11]) || sloppyStart(list[i], js, cpp[i]) || startAtGrid(list[i]))
   ) {
     known++;
