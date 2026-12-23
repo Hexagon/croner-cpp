@@ -3,7 +3,7 @@
   "type": "module",
   "description": "Differential test of Croner for C++ against croner.js",
   "dependencies": {
-    "croner": "11.2.0-dev.3"
+    "croner": "11.2.1-dev.3"
   },
   "devDependencies": {
     "tsx": "^4.20.0"
