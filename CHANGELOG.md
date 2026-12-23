@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.3
+
+Fixes `previous_run()` and `previous_runs()` with `interval` and `start_at` (croner.js 11.2.1-dev).
+
 ### Fixed
 
 - With `interval` and `start_at`, `previous_run()` and `previous_runs()` counted the interval back
